@@ -1,0 +1,1274 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-visual">
+  
+  <!-- Content Security Policy (Expert 1 recommendation) -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self';">
+  
+  <meta name="theme-color" content="#1b40d3">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>Hamster — Personal Expense Manager</title>
+  
+  <!-- Manifest & Favicon -->
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  
+  <!-- CDNs for Fonts & Core Libraries -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  
+  <!-- Dexie.js CDN -->
+  <script src="https://unpkg.com/dexie@4.0.1/dist/dexie.js"></script>
+  <!-- Chart.js CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    :root {
+      --bg-app: #f2f0eb;
+      --bg-card: #ffffff;
+      --color-text: #2a2825;
+      
+      /* WCAG AAA compliant colors for mobile outdoor readability (Expert 2 recommendation) */
+      --color-subtext: #46433e; 
+      --color-border: #e0dcd3;
+      
+      --accent: #1b40d3; 
+      --accent-light: rgba(27, 64, 211, 0.08);
+      --green: #135d38; 
+      --green-light: rgba(19, 93, 56, 0.08);
+      --red: #9e2315; 
+      --red-light: rgba(158, 35, 21, 0.08);
+      
+      --font-sans: 'DM Sans', sans-serif;
+      --font-mono: 'IBM Plex Mono', monospace;
+      
+      --radius-sm: 8px;
+      --radius-md: 12px;
+      --radius-lg: 16px;
+      --shadow-sm: 0 2px 4px rgba(0,0,0,0.02);
+      --shadow-md: 0 4px 12px rgba(42,40,37,0.05);
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      height: -webkit-fill-available;
+      overflow: hidden;
+      background-color: var(--bg-app);
+      font-family: var(--font-sans);
+      color: var(--color-text);
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      /* Removed global user-select: none to allow Android TalkBack reading (Expert 2 recommendation) */
+    }
+
+    /* Focus visible indicator styling (Expert 2 recommendation) */
+    *:focus-visible {
+      outline: 3px solid var(--accent) !important;
+      outline-offset: 2px !important;
+    }
+
+    /* PWA Layout shell */
+    .app-container {
+      display: flex;
+      flex-direction: column;
+      height: 100%;
+      max-width: 480px;
+      margin: 0 auto;
+      background: var(--bg-card);
+      position: relative;
+      box-shadow: 0 0 24px rgba(0,0,0,0.05);
+      padding-top: env(safe-area-inset-top, 0px);
+    }
+
+    /* Views */
+    .view-content {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      padding-bottom: calc(76px + env(safe-area-inset-bottom, 16px));
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .view-panel {
+      display: none;
+      flex-direction: column;
+      gap: 20px;
+      animation: fadeIn 0.15s ease-out;
+    }
+
+    .view-panel.active {
+      display: flex;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Headers */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 4px 0 12px 0;
+      border-bottom: 1px solid var(--color-border);
+    }
+
+    .header h1 {
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: -0.5px;
+    }
+
+    .header-balance {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--accent-light);
+      padding: 4px 10px;
+      border-radius: var(--radius-sm);
+    }
+
+    /* Cards */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 16px;
+      box-shadow: var(--shadow-sm);
+    }
+
+    /* Bottom Nav */
+    .bottom-nav {
+      position: fixed;
+      bottom: 0;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 100%;
+      max-width: 480px;
+      height: calc(60px + env(safe-area-inset-bottom, 16px));
+      padding-bottom: env(safe-area-inset-bottom, 16px);
+      background-color: var(--bg-card);
+      border-top: 1px solid var(--color-border);
+      display: flex;
+      justify-content: space-around;
+      align-items: center;
+      z-index: 1000;
+      box-shadow: 0 -2px 10px rgba(0,0,0,0.02);
+    }
+
+    .nav-item {
+      flex: 1;
+      height: 48px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-decoration: none;
+      color: var(--color-subtext);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 500;
+      background: none;
+      border: none;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      transition: color 0.15s, transform 0.1s;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .nav-item svg {
+      width: 20px;
+      height: 20px;
+      margin-bottom: 2px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+    }
+
+    .nav-item:active {
+      transform: scale(0.92);
+    }
+
+    .nav-item.active {
+      color: var(--accent);
+    }
+
+    /* Type Switcher Income/Expense */
+    .toggle-group {
+      display: flex;
+      border: 1px solid var(--color-border);
+      background: var(--bg-app);
+      border-radius: var(--radius-md);
+      padding: 4px;
+    }
+
+    .toggle-btn {
+      flex: 1;
+      height: 48px; 
+      border: none;
+      background: none;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--color-subtext);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 0.15s, color 0.15s, transform 0.1s;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .toggle-btn.active.expense {
+      background-color: var(--red);
+      color: white;
+    }
+
+    .toggle-btn.active.income {
+      background-color: var(--green);
+      color: white;
+    }
+
+    /* Category wrapping Grid */
+    .category-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      max-height: 180px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    /* category chips made native <button> elements for full A11y keyboard focus (Expert 2 recommendation) */
+    .category-chip {
+      height: 48px; 
+      border-radius: var(--radius-md);
+      border: 1px solid var(--color-border);
+      background: var(--bg-card);
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--color-text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      cursor: pointer;
+      padding: 4px 8px;
+      -webkit-tap-highlight-color: transparent;
+      transition: all 0.1s ease;
+      touch-action: manipulation;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    .category-chip:active {
+      transform: scale(0.95);
+    }
+
+    .category-chip.active.expense {
+      background-color: var(--red-light);
+      border-color: var(--red);
+      color: var(--red);
+      font-weight: 600;
+    }
+
+    .category-chip.active.income {
+      background-color: var(--green-light);
+      border-color: var(--green);
+      color: var(--green);
+      font-weight: 600;
+    }
+
+    /* Amount display */
+    .amount-display {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: var(--bg-app);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 12px 16px;
+    }
+
+    .amount-display span {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--color-subtext);
+    }
+
+    .amount-value {
+      font-family: var(--font-mono);
+      font-size: 32px;
+      font-weight: 700;
+      color: var(--color-text);
+    }
+
+    /* Optional note input */
+    .note-input-container {
+      display: flex;
+      align-items: center;
+      background: var(--bg-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 10px 14px;
+    }
+
+    .note-input-container svg {
+      width: 18px;
+      height: 18px;
+      stroke: var(--color-subtext);
+      stroke-width: 2;
+      fill: none;
+      margin-right: 8px;
+    }
+
+    .note-input {
+      flex: 1;
+      border: none;
+      background: none;
+      font-size: 14px;
+      font-family: var(--font-sans);
+      color: var(--color-text);
+      outline: none;
+      user-select: text; 
+    }
+
+    /* Numpad styles */
+    .numpad-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .numpad-btn {
+      height: 52px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--color-border);
+      background: #fdfdfc;
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--color-text);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 0.1s, transform 0.05s;
+      touch-action: manipulation;
+    }
+
+    .numpad-btn:active {
+      background-color: var(--bg-app);
+      transform: scale(0.95);
+    }
+
+    .numpad-btn.action {
+      background-color: #e8e4db;
+    }
+
+    /* Save buttons */
+    .btn-add {
+      height: 52px;
+      border-radius: var(--radius-md);
+      border: none;
+      background-color: var(--accent);
+      color: white;
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: 0 4px 12px rgba(27, 64, 211, 0.2);
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 0.15s, transform 0.05s;
+    }
+
+    .btn-add:active {
+      transform: scale(0.97);
+    }
+
+    /* History filters */
+    .history-filters {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .filter-btn {
+      flex: 1;
+      height: 48px; /* Touch target standard compliant */
+      border: 1px solid var(--color-border);
+      background: var(--bg-card);
+      border-radius: var(--radius-sm);
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--color-subtext);
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      transition: all 0.15s, transform 0.1s;
+    }
+
+    .filter-btn:active {
+      transform: scale(0.95);
+    }
+
+    .filter-btn.active {
+      background-color: var(--color-text);
+      border-color: var(--color-text);
+      color: white;
+    }
+
+    /* History list groups */
+    .history-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+
+    .group-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--color-subtext);
+      letter-spacing: 0.5px;
+      text-transform: uppercase;
+      padding: 0 4px;
+    }
+
+    .group-sum {
+      font-family: var(--font-mono);
+    }
+
+    .tx-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 12px;
+      background: var(--bg-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      transition: transform 0.1s;
+    }
+
+    .tx-item:active {
+      transform: scale(0.98);
+    }
+
+    .tx-details {
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+
+    .tx-note {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--color-text);
+    }
+
+    .tx-date {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--color-subtext);
+    }
+
+    .tx-amount {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .tx-amount.expense {
+      color: var(--red);
+    }
+
+    .tx-amount.income {
+      color: var(--green);
+    }
+
+    /* Budget Progress Bar */
+    .budget-bar-container {
+      width: 100%;
+      height: 4px;
+      background: var(--bg-app);
+      border-radius: 2px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+
+    .budget-bar {
+      height: 100%;
+      width: 0%;
+      transition: width 0.3s ease, background-color 0.3s;
+    }
+
+    .budget-bar.green { background-color: var(--green); }
+    .budget-bar.yellow { background-color: #f39c12; }
+    .budget-bar.red { background-color: var(--red); }
+
+    /* Reports Month Picker */
+    .month-picker {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      padding: 6px 12px;
+    }
+
+    .picker-btn {
+      border: none;
+      background: none;
+      width: 48px;  
+      height: 48px; 
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      color: var(--color-text);
+      -webkit-tap-highlight-color: transparent;
+      transition: background-color 0.1s, transform 0.1s;
+    }
+
+    .picker-btn:active {
+      background-color: var(--bg-app);
+      transform: scale(0.95);
+    }
+
+    .picker-btn svg {
+      width: 18px;
+      height: 18px;
+      stroke: currentColor;
+      stroke-width: 2.5;
+      fill: none;
+    }
+
+    .picker-month {
+      font-family: var(--font-mono);
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    /* Reports Summary Grid */
+    .summary-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .summary-card {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 10px;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-sm);
+    }
+
+    .summary-card label {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--color-subtext);
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+
+    .summary-card span {
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 700;
+    }
+
+    .summary-card.net span { color: var(--accent); }
+    .summary-card.income span { color: var(--green); }
+    .summary-card.expense span { color: var(--red); }
+
+    /* Chart wrappers */
+    .chart-container {
+      position: relative;
+      width: 100%;
+      height: 220px;
+    }
+
+    .chart-container canvas {
+      display: block;
+      width: 100% !important;
+      height: 100% !important;
+    }
+
+    .chart-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--color-subtext);
+      margin-bottom: 10px;
+    }
+
+    /* Settings managers */
+    .settings-section {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      border-bottom: 1px solid var(--color-border);
+      padding-bottom: 20px;
+    }
+
+    .settings-section:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .settings-title {
+      font-size: 14px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--color-subtext);
+    }
+
+    .manager-row {
+      display: flex;
+      gap: 8px;
+    }
+
+    .manager-input {
+      flex: 1;
+      height: 48px; 
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-sm);
+      padding: 0 12px;
+      font-size: 14px;
+      font-family: var(--font-sans);
+      color: var(--color-text);
+      outline: none;
+      user-select: text;
+    }
+
+    .manager-btn {
+      height: 48px; 
+      padding: 0 16px;
+      border-radius: var(--radius-sm);
+      border: none;
+      background-color: var(--color-text);
+      color: white;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      transition: transform 0.1s;
+    }
+
+    .manager-btn:active {
+      transform: scale(0.96);
+    }
+
+    /* Item grids with delete buttons */
+    .manager-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 180px;
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+
+    .manager-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 6px 12px;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-card);
+    }
+
+    .manager-item-name {
+      font-size: 14px;
+      font-weight: 600;
+    }
+
+    .manager-item-val {
+      font-family: var(--font-mono);
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--color-subtext);
+    }
+
+    .btn-delete-item {
+      border: none;
+      background: none;
+      cursor: pointer;
+      color: var(--red);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 48px;  
+      height: 48px; 
+      padding: 12px; 
+      border-radius: var(--radius-sm);
+      transition: background-color 0.1s, transform 0.1s;
+    }
+
+    .btn-delete-item:active {
+      background-color: var(--red-light);
+      transform: scale(0.95);
+    }
+
+    .btn-delete-item svg {
+      width: 18px;
+      height: 18px;
+      stroke: currentColor;
+      stroke-width: 2;
+      fill: none;
+    }
+
+    /* Backups and clear cards */
+    .backup-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .btn-backup {
+      height: 48px; 
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--color-border);
+      background: var(--bg-card);
+      font-family: var(--font-mono);
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--color-text);
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      -webkit-tap-highlight-color: transparent;
+      transition: all 0.1s;
+    }
+
+    .btn-backup:active {
+      background-color: var(--bg-app);
+      transform: scale(0.98);
+    }
+
+    .btn-backup svg {
+      width: 16px;
+      height: 16px;
+      stroke: currentColor;
+      stroke-width: 2.2;
+      fill: none;
+    }
+
+    .btn-danger {
+      background-color: var(--red-light);
+      border-color: var(--red);
+      color: var(--red);
+    }
+
+    .btn-danger:active {
+      background-color: rgba(192, 57, 43, 0.15);
+    }
+
+    /* Sliding Dialog Drawers */
+    .drawer-overlay {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: rgba(0,0,0,0.4);
+      z-index: 2000;
+      opacity: 0;
+      visibility: hidden;
+      transition: opacity 0.25s, visibility 0.25s;
+    }
+
+    .drawer-overlay.active {
+      opacity: 1;
+      visibility: visible;
+    }
+
+    .drawer {
+      position: fixed;
+      bottom: 0;
+      left: 50%;
+      transform: translate(-50%, 100%);
+      width: 100%;
+      max-width: 480px;
+      background: var(--bg-card);
+      border-top-left-radius: var(--radius-lg);
+      border-top-right-radius: var(--radius-lg);
+      padding: 20px;
+      padding-bottom: calc(20px + env(safe-area-inset-bottom, 16px));
+      z-index: 2001;
+      box-shadow: 0 -4px 20px rgba(0,0,0,0.1);
+      transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .drawer.active {
+      transform: translate(-50%, 0);
+    }
+
+    .drawer-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 16px;
+    }
+
+    .drawer-title {
+      font-size: 16px;
+      font-weight: 700;
+    }
+
+    .drawer-close {
+      border: none;
+      background: none;
+      color: var(--color-subtext);
+      cursor: pointer;
+      width: 48px;  
+      height: 48px; 
+      padding: 12px; 
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: var(--radius-sm);
+      transition: transform 0.1s;
+    }
+
+    .drawer-close:active {
+      transform: scale(0.95);
+    }
+
+    .drawer-close svg {
+      width: 20px;
+      height: 20px;
+      stroke: currentColor;
+      stroke-width: 2.5;
+      fill: none;
+    }
+
+    /* Modal Form Rows */
+    .drawer-form {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .form-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .form-group label {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+      color: var(--color-subtext);
+    }
+
+    .form-input {
+      height: 48px; 
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-sm);
+      padding: 0 12px;
+      font-size: 14px;
+      font-family: var(--font-sans);
+      color: var(--color-text);
+      outline: none;
+      user-select: text;
+    }
+
+    .form-input-mono {
+      font-family: var(--font-mono);
+    }
+
+    .drawer-actions {
+      display: flex;
+      gap: 8px;
+      margin-top: 8px;
+    }
+
+    .btn-drawer {
+      flex: 1;
+      height: 48px; 
+      border-radius: var(--radius-sm);
+      border: none;
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 13px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      -webkit-tap-highlight-color: transparent;
+      transition: transform 0.1s;
+    }
+
+    .btn-drawer:active {
+      transform: scale(0.95);
+    }
+
+    .btn-drawer.save {
+      background-color: var(--accent);
+      color: white;
+    }
+
+    .btn-drawer.delete {
+      background-color: var(--red-light);
+      color: var(--red);
+    }
+
+    /* Scrollbar cleanup */
+    ::-webkit-scrollbar {
+      width: 4px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: var(--color-border);
+      border-radius: 2px;
+    }
+
+    /* Tactile micro animations */
+    .btn-drawer:active,
+    .drawer-close:active,
+    .filter-btn:active,
+    .picker-btn:active,
+    .toggle-btn:active {
+      transform: scale(0.95);
+    }
+
+    /* 📱 320px mobile-specific visual reflows */
+    @media (max-width: 360px) {
+      .summary-grid {
+        grid-template-columns: 1fr;
+        gap: 8px;
+      }
+      .summary-card {
+        padding: 6px;
+      }
+      .summary-card label {
+        font-size: 9px;
+      }
+      .summary-card span {
+        font-size: 11px;
+      }
+      .category-chip {
+        font-size: 11px;
+        padding: 2px 4px;
+      }
+      .manager-row {
+        flex-direction: column;
+        gap: 6px;
+      }
+      .manager-btn {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <div class="app-container">
+    
+    <div class="view-content">
+      
+      <!-- 🏠 HOME PANEL -->
+      <div id="panel-home" class="view-panel active">
+        <div class="header">
+          <h1>🐹 hamster</h1>
+          <div id="home-balance" class="header-balance">₹0</div>
+        </div>
+
+        <!-- Expense / Income toggle switch -->
+        <div class="toggle-group">
+          <button id="toggle-expense" class="toggle-btn active expense">EXPENSE</button>
+          <button id="toggle-income" class="toggle-btn income">INCOME</button>
+        </div>
+
+        <!-- Vertical grid categories selection -->
+        <div class="card" style="display: flex; flex-direction: column; gap: 8px;">
+          <label style="font-size: 11px; font-weight: 700; color: var(--color-subtext); text-transform: uppercase;">Category</label>
+          <div id="home-category-grid" class="category-grid">
+            <!-- Dynamic chips -->
+          </div>
+        </div>
+
+        <!-- Amount & Note displays -->
+        <div class="card" style="display: flex; flex-direction: column; gap: 12px;">
+          <div class="amount-display" aria-labelledby="amount-display-label">
+            <span id="amount-display-label">AMOUNT</span>
+            <!-- Dynamic ARIA status announcement (Accessibility Expert recommendation) -->
+            <div id="home-amount-display" class="amount-value" role="status" aria-live="polite" aria-atomic="true">₹0</div>
+          </div>
+          
+          <div class="note-input-container">
+            <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+            <input id="home-note-input" class="note-input" type="text" placeholder="Note (optional)" enterkeyhint="done" aria-label="Transaction note">
+          </div>
+        </div>
+
+        <!-- Customized Numpad with ARIA group n key roles -->
+        <div class="numpad-grid" role="group" aria-label="Custom Numeric Keyboard">
+          <button class="numpad-btn" data-val="1" aria-label="1">1</button>
+          <button class="numpad-btn" data-val="2" aria-label="2">2</button>
+          <button class="numpad-btn" data-val="3" aria-label="3">3</button>
+          <button class="numpad-btn" data-val="4" aria-label="4">4</button>
+          <button class="numpad-btn" data-val="5" aria-label="5">5</button>
+          <button class="numpad-btn" data-val="6" aria-label="6">6</button>
+          <button class="numpad-btn" data-val="7" aria-label="7">7</button>
+          <button class="numpad-btn" data-val="8" aria-label="8">8</button>
+          <button class="numpad-btn" data-val="9" aria-label="9">9</button>
+          <button class="numpad-btn action" data-val="C" aria-label="Clear Amount">C</button>
+          <button class="numpad-btn" data-val="0" aria-label="0">0</button>
+          <button class="numpad-btn action" data-val="⌫" aria-label="Backspace">⌫</button>
+        </div>
+
+        <button id="btn-home-add" class="btn-add">ADD TRANSACTION</button>
+      </div>
+
+      <!-- 📋 HISTORY PANEL -->
+      <div id="panel-history" class="view-panel">
+        <div class="header">
+          <h1>Logs History</h1>
+        </div>
+
+        <div class="history-filters">
+          <button class="filter-btn active" data-filter="this-month">This Month</button>
+          <button class="filter-btn" data-filter="last-month">Last Month</button>
+          <button class="filter-btn" data-filter="all-time">All Time</button>
+        </div>
+
+        <div id="history-list-container" style="display: flex; flex-direction: column; gap: 4px;">
+          <!-- Grouped transactions -->
+        </div>
+      </div>
+
+      <!-- 📊 REPORTS PANEL -->
+      <div id="panel-reports" class="view-panel">
+        <div class="header">
+          <h1>Reports &amp; Analysis</h1>
+        </div>
+
+        <!-- Month Navigation Switcher -->
+        <div class="month-picker">
+          <button id="reports-prev-month" class="picker-btn" aria-label="Previous Month">
+            <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <div id="reports-month-label" class="picker-month">May 2026</div>
+          <button id="reports-next-month" class="picker-btn" aria-label="Next Month">
+            <svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg>
+          </button>
+        </div>
+
+        <!-- Summary Strip -->
+        <div class="summary-grid">
+          <div class="summary-card income">
+            <label>Income</label>
+            <span id="reports-total-income">₹0</span>
+          </div>
+          <div class="summary-card expense">
+            <label>Expense</label>
+            <span id="reports-total-expense">₹0</span>
+          </div>
+          <div class="summary-card net">
+            <label>Net</label>
+            <span id="reports-net-balance">₹0</span>
+          </div>
+        </div>
+
+        <!-- Pie chart -->
+        <div class="card">
+          <div class="chart-title">Expense Breakdown</div>
+          <div class="chart-container">
+            <canvas id="reports-pie-chart"></canvas>
+          </div>
+        </div>
+
+        <!-- Bar chart -->
+        <div class="card" style="margin-bottom: 12px;">
+          <div class="chart-title">Monthly Trends (6 Months)</div>
+          <div class="chart-container">
+            <canvas id="reports-bar-chart"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <!-- ⚙️ SETTINGS PANEL -->
+      <div id="panel-settings" class="view-panel">
+        <div class="header">
+          <h1>Settings &amp; Tools</h1>
+        </div>
+
+        <!-- Category Facility -->
+        <div class="settings-section">
+          <div class="settings-title">Category Management</div>
+          
+          <div class="toggle-group" style="padding: 2px; border-radius: var(--radius-sm);">
+            <button id="settings-toggle-expense" class="toggle-btn active expense" style="padding: 6px;">EXPENSE</button>
+            <button id="settings-toggle-income" class="toggle-btn income" style="padding: 6px;">INCOME</button>
+          </div>
+
+          <div class="manager-row">
+            <input id="settings-new-cat-input" aria-label="New category name" class="manager-input" type="text" placeholder="New category name">
+            <button id="btn-settings-add-cat" class="manager-btn">ADD</button>
+          </div>
+
+          <div id="settings-categories-list" class="manager-list">
+            <!-- Dynamic categories list -->
+          </div>
+        </div>
+
+        <!-- Budget Setter -->
+        <div class="settings-section">
+          <div class="settings-title">Monthly Budget Limits</div>
+          
+          <div class="manager-row">
+            <select id="settings-budget-select" aria-label="Select category for budget limit" class="manager-input">
+              <!-- Expense categories dynamically -->
+            </select>
+            <input id="settings-budget-input" aria-label="Monthly budget limit" class="manager-input form-input-mono" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="Limit ₹">
+            <button id="btn-settings-set-budget" class="manager-btn">SET</button>
+          </div>
+
+          <div id="settings-budgets-list" class="manager-list">
+            <!-- Budgets progress list -->
+          </div>
+        </div>
+
+        <!-- Data Backups & Wipe -->
+        <div class="settings-section" style="margin-bottom: 12px;">
+          <div class="settings-title">Data Actions</div>
+          
+          <div class="card" style="padding: 10px; background: var(--bg-app); border: none; font-size: 12px; color: var(--color-subtext); line-height: 1.4;">
+            💾 export backups are saved straight to your device <b>Downloads</b> folder.
+          </div>
+
+          <div class="manager-row" style="flex-direction: column; gap: 8px;">
+            <div style="display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600;">
+              <label for="settings-backup-prefix">Backup Prefix:</label>
+              <input id="settings-backup-prefix" class="manager-input" style="height: 32px; max-width: 180px; text-align: right;" type="text" value="hamster_backup">
+            </div>
+          </div>
+
+          <div class="backup-actions">
+            <!-- Export JSON -->
+            <button id="btn-export-data" class="btn-backup">
+              <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
+              Export JSON Backup
+            </button>
+            
+            <!-- Import JSON hidden input -->
+            <input id="import-file-selector" type="file" accept=".json" style="display: none;" aria-label="Select backup JSON file to import">
+            <button id="btn-import-data" class="btn-backup">
+              <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
+              Import JSON Backup
+            </button>
+
+            <!-- Pre-Wipe safety clean -->
+            <button id="btn-clear-database" class="btn-backup btn-danger">
+              <svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M10 11v6M14 11v6"/></svg>
+              Auto-Backup &amp; Wipe Database
+            </button>
+          </div>
+        </div>
+
+      </div>
+
+    </div>
+
+    <!-- Navigation bottom nav -->
+    <div class="bottom-nav">
+      <button class="nav-item active" data-tab="home">
+        <svg viewBox="0 0 24 24"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9 22V12h6v10"/></svg>
+        HOME
+      </button>
+      <button class="nav-item" data-tab="history">
+        <svg viewBox="0 0 24 24"><path d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
+        HISTORY
+      </button>
+      <button class="nav-item" data-tab="reports">
+        <svg viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
+        REPORTS
+      </button>
+      <button class="nav-item" data-tab="settings">
+        <svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        SETTINGS
+      </button>
+    </div>
+
+  </div>
+
+  <!-- 📑 TRANSACTION EDIT MODAL DRAWER -->
+  <div id="edit-drawer-overlay" class="drawer-overlay"></div>
+  <div id="edit-drawer" class="drawer">
+    <div class="drawer-header">
+      <div class="drawer-title">Edit Transaction</div>
+      <button id="btn-drawer-close" class="drawer-close" aria-label="Close edit dialog">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    
+    <div class="drawer-form">
+      <input type="hidden" id="edit-tx-id">
+      
+      <div class="form-group">
+        <label for="edit-tx-amount">Amount (₹)</label>
+        <input id="edit-tx-amount" class="form-input form-input-mono" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="₹0">
+      </div>
+      
+      <div class="form-group">
+        <label for="edit-tx-note">Note</label>
+        <input id="edit-tx-note" class="form-input" type="text" placeholder="Note (optional)">
+      </div>
+
+      <div class="form-group">
+        <label for="edit-tx-date">Date</label>
+        <input id="edit-tx-date" class="form-input form-input-mono" type="date">
+      </div>
+
+      <div class="drawer-actions">
+        <button id="btn-drawer-delete" class="btn-drawer delete">DELETE</button>
+        <button id="btn-drawer-save" class="btn-drawer save">SAVE CHANGES</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- JavaScript App Controller logic -->
+  <script src="./app.js" defer></script>
+</body>
+</html>
