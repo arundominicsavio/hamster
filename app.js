@@ -46,6 +46,13 @@ db.version(2).stores({
   budgets: 'id, category, limit, deleted'
 });
 
+// Version 3 schema: dropping budgets, renaming categories -> subcategories, changing transactions type to bucket, compound index [yearMonth+bucket]
+db.version(3).stores({
+  transactions: 'id, [yearMonth+bucket], date, bucket, subcategory, deleted',
+  subcategories: 'id, name, bucket, deleted',
+  settings: 'key'
+});
+
 // automatic uuid and sync properties hook setup (Sync Expert recommendation)
 db.transactions.hook('creating', function(primKey, obj, transaction) {
   if (!obj.id) obj.id = crypto.randomUUID ? crypto.randomUUID() : generateUUID();
@@ -57,23 +64,13 @@ db.transactions.hook('updating', function(mods, primKey, obj, transaction) {
   return { ...mods, updatedAt: Date.now() };
 });
 
-db.categories.hook('creating', function(primKey, obj, transaction) {
+db.subcategories.hook('creating', function(primKey, obj, transaction) {
   if (!obj.id) obj.id = crypto.randomUUID ? crypto.randomUUID() : generateUUID();
   obj.deleted = obj.deleted || 0;
   obj.createdAt = obj.createdAt || Date.now();
   obj.updatedAt = obj.updatedAt || Date.now();
 });
-db.categories.hook('updating', function(mods, primKey, obj, transaction) {
-  return { ...mods, updatedAt: Date.now() };
-});
-
-db.budgets.hook('creating', function(primKey, obj, transaction) {
-  if (!obj.id) obj.id = crypto.randomUUID ? crypto.randomUUID() : generateUUID();
-  obj.deleted = obj.deleted || 0;
-  obj.createdAt = obj.createdAt || Date.now();
-  obj.updatedAt = obj.updatedAt || Date.now();
-});
-db.budgets.hook('updating', function(mods, primKey, obj, transaction) {
+db.subcategories.hook('updating', function(mods, primKey, obj, transaction) {
   return { ...mods, updatedAt: Date.now() };
 });
 
@@ -98,33 +95,50 @@ async function requestStoragePersistence() {
   }
 }
 
-// Default category definitions
-const DEFAULT_CATEGORIES = [
-  { name: 'Food', type: 'expense' },
-  { name: 'Transport', type: 'expense' },
-  { name: 'Shopping', type: 'expense' },
-  { name: 'Bills', type: 'expense' },
-  { name: 'Health', type: 'expense' },
-  { name: 'Entertainment', type: 'expense' },
-  { name: 'Other', type: 'expense' },
-  { name: 'Salary', type: 'income' },
-  { name: 'Freelance', type: 'income' },
-  { name: 'Other', type: 'income' }
+// 4 fixed buckets as constants
+const BUCKETS = {
+  INCOME: 'income',
+  NEEDS: 'needs',
+  WANTS: 'wants',
+  SAVINGS: 'savings'
+};
+
+// Default subcategory definitions per bucket
+const DEFAULT_SUBCATEGORIES = [
+  { name: 'Salary', bucket: 'income' },
+  { name: 'Freelance', bucket: 'income' },
+  { name: 'Other', bucket: 'income' },
+  { name: 'Rent', bucket: 'needs' },
+  { name: 'Food', bucket: 'needs' },
+  { name: 'Transport', bucket: 'needs' },
+  { name: 'Bills', bucket: 'needs' },
+  { name: 'Health', bucket: 'needs' },
+  { name: 'Groceries', bucket: 'needs' },
+  { name: 'Other Needs', bucket: 'needs' },
+  { name: 'Shopping', bucket: 'wants' },
+  { name: 'Dining Out', bucket: 'wants' },
+  { name: 'Entertainment', bucket: 'wants' },
+  { name: 'Travel', bucket: 'wants' },
+  { name: 'Other Wants', bucket: 'wants' },
+  { name: 'Emergency Fund', bucket: 'savings' },
+  { name: 'Retirement', bucket: 'savings' },
+  { name: 'Investments', bucket: 'savings' },
+  { name: 'Other Savings', bucket: 'savings' }
 ];
 
-async function seedDefaultCategories() {
-  const activeCount = (await db.categories.toArray()).filter(c => !c.deleted).length;
+async function seedDefaultSubcategories() {
+  const activeCount = (await db.subcategories.toArray()).filter(s => !s.deleted).length;
   if (activeCount === 0) {
-    // Generate UUIDs on creation to satisfy V2 schema
-    const seeded = DEFAULT_CATEGORIES.map(c => ({
+    // Generate UUIDs on creation to satisfy schema
+    const seeded = DEFAULT_SUBCATEGORIES.map(s => ({
       id: crypto.randomUUID ? crypto.randomUUID() : generateUUID(),
-      name: c.name,
-      type: c.type,
+      name: s.name,
+      bucket: s.bucket,
       deleted: 0,
       createdAt: Date.now(),
       updatedAt: Date.now()
     }));
-    await db.categories.bulkAdd(seeded);
+    await db.subcategories.bulkAdd(seeded);
   }
 }
 
@@ -143,7 +157,7 @@ async function initDB() {
   try {
     await db.open();
     await requestStoragePersistence();
-    await seedDefaultCategories();
+    await seedDefaultSubcategories();
   } catch (err) {
     if (err.name === 'VersionError') {
       console.warn("Database version mismatch detected. Attempting self-healing recovery.");
@@ -180,8 +194,8 @@ function getYearMonthString(dateObj) {
 const state = {
   currentTab: 'home',
   home: {
-    type: 'expense',
-    category: '',
+    bucket: 'needs',
+    subcategory: '',
     amountStr: '0',
     note: ''
   },
@@ -194,7 +208,7 @@ const state = {
     barChart: null
   },
   settings: {
-    type: 'expense' 
+    bucket: 'needs' 
   }
 };
 
@@ -235,7 +249,7 @@ function switchTab(tabId) {
 
   // Load specific tab datasets
   if (tabId === 'home') {
-    renderHomeCategories();
+    renderHomeSubcategories();
     updateHomeBalance();
   } else if (tabId === 'history') {
     loadHistory();
@@ -260,7 +274,7 @@ async function updateHomeBalance() {
 
   let balance = 0;
   transactions.forEach(t => {
-    if (t.type === 'income') balance += t.amount;
+    if (t.bucket === 'income') balance += t.amount;
     else balance -= t.amount;
   });
 
@@ -276,44 +290,84 @@ async function updateHomeBalance() {
   }
 }
 
-async function renderHomeCategories() {
+async function renderHomeSubcategories() {
   const container = document.getElementById('home-category-grid');
   container.innerHTML = '';
   
-  const list = (await db.categories
-    .where('type')
-    .equals(state.home.type)
-    .toArray()).filter(c => !c.deleted);
+  const list = (await db.subcategories
+    .where('bucket')
+    .equals(state.home.bucket)
+    .toArray()).filter(s => !s.deleted);
 
-  if (list.length > 0) {
-    if (!state.home.category || !list.some(c => c.name === state.home.category)) {
-      state.home.category = list[0].name;
+  const fragment = document.createDocumentFragment(); 
+  
+  list.forEach(s => {
+    const chip = document.createElement('button');
+    chip.type = 'button';
+    chip.className = 'category-chip';
+    chip.textContent = s.name;
+    
+    if (s.name === state.home.subcategory) {
+      chip.classList.add('active', state.home.bucket);
     }
 
-    const fragment = document.createDocumentFragment(); 
-    list.forEach(c => {
-      // Changed elements to native <button type="button"> for keyboard A11y
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = 'category-chip';
-      chip.textContent = c.name;
-      
-      if (c.name === state.home.category) {
-        chip.classList.add('active', state.home.type);
-      }
-
-      chip.addEventListener('click', () => {
-        document.querySelectorAll('.category-chip').forEach(ch => ch.classList.remove('active', 'expense', 'income'));
-        chip.classList.add('active', state.home.type);
-        state.home.category = c.name;
+    chip.addEventListener('click', () => {
+      document.querySelectorAll('.category-chip').forEach(ch => {
+        ch.classList.remove('active', 'income', 'needs', 'wants', 'savings');
       });
-
-      fragment.appendChild(chip);
+      chip.classList.add('active', state.home.bucket);
+      state.home.subcategory = s.name;
     });
-    container.appendChild(fragment);
+
+    fragment.appendChild(chip);
+  });
+
+  // [+] chip at the end to create new subcategory inline
+  const addChip = document.createElement('button');
+  addChip.type = 'button';
+  addChip.className = 'category-chip';
+  addChip.style.borderStyle = 'dashed';
+  addChip.textContent = '+ Add';
+  addChip.addEventListener('click', async () => {
+    const newName = prompt(`Enter new subcategory name for ${state.home.bucket}:`);
+    if (!newName) return;
+    const nameTrimmed = newName.trim();
+    if (!nameTrimmed) return;
+
+    // Check duplicate
+    const exists = list.some(s => s.name.toLowerCase() === nameTrimmed.toLowerCase());
+    if (exists) {
+      alert('This subcategory already exists in this bucket!');
+      return;
+    }
+
+    try {
+      await db.subcategories.add({
+        id: crypto.randomUUID ? crypto.randomUUID() : generateUUID(),
+        name: nameTrimmed,
+        bucket: state.home.bucket,
+        deleted: 0
+      });
+      state.home.subcategory = nameTrimmed;
+      await renderHomeSubcategories();
+    } catch (err) {
+      handleStorageError(err, "Inline Add Subcategory");
+    }
+  });
+  fragment.appendChild(addChip);
+
+  container.appendChild(fragment);
+
+  // set default active subcategory if not set or not in current list
+  if (list.length > 0) {
+    if (!state.home.subcategory || !list.some(s => s.name === state.home.subcategory)) {
+      state.home.subcategory = list[0].name;
+      // Mark it active in DOM
+      const firstChip = container.querySelector('.category-chip');
+      if (firstChip) firstChip.classList.add('active', state.home.bucket);
+    }
   } else {
-    container.innerHTML = `<span style="grid-column: span 3; font-size: 13px; text-align: center; color: var(--color-subtext); padding: 12px 0;">No categories found. add in settings!</span>`;
-    state.home.category = '';
+    state.home.subcategory = '';
   }
 }
 
@@ -347,8 +401,8 @@ async function saveHomeTransaction() {
     return;
   }
 
-  if (!state.home.category) {
-    alert('pls select or create a category in settings first');
+  if (!state.home.subcategory) {
+    alert('pls select or create a subcategory first');
     return;
   }
 
@@ -361,10 +415,10 @@ async function saveHomeTransaction() {
 
   const tx = {
     id: crypto.randomUUID ? crypto.randomUUID() : generateUUID(),
-    type: state.home.type,
-    category: state.home.category,
+    bucket: state.home.bucket,
+    subcategory: state.home.subcategory,
     amount: amount,
-    note: noteValue || state.home.category,
+    note: noteValue || state.home.subcategory,
     date: localDateStr,
     yearMonth: yearMonth,
     deleted: 0
@@ -380,15 +434,22 @@ async function saveHomeTransaction() {
     document.getElementById('home-note-input').blur(); 
     
     await updateHomeBalance();
-    renderHomeCategories();
+    await renderHomeSubcategories();
   } catch (err) {
     handleStorageError(err, "Save Home Tx");
   }
 }
 
 // ----------------------------------------------------
-// 5. Logs History View (Filters, Groupings, Budgets)
+// 5. Logs History View (Filters, Groupings, Collapsible Buckets)
 // ----------------------------------------------------
+const BUCKET_METADATA = {
+  needs: { name: 'Needs', icon: '🏠', color: 'var(--color-needs)' },
+  wants: { name: 'Wants', icon: '🎮', color: 'var(--color-wants)' },
+  savings: { name: 'Savings', icon: '🏦', color: 'var(--color-savings)' },
+  income: { name: 'Income', icon: '💼', color: 'var(--color-income)' }
+};
+
 async function loadHistory() {
   const container = document.getElementById('history-list-container');
   container.innerHTML = '';
@@ -419,100 +480,120 @@ async function loadHistory() {
     return;
   }
 
-  // Group transactions by category
-  const groups = {};
+  // Group transactions: bucket -> subcategory -> list of items
+  const bucketGroups = {
+    needs: {},
+    wants: {},
+    savings: {},
+    income: {}
+  };
+
+  const bucketTotals = {
+    needs: 0,
+    wants: 0,
+    savings: 0,
+    income: 0
+  };
+
   txList.forEach(t => {
-    if (!groups[t.category]) {
-      groups[t.category] = {
-        category: t.category,
-        type: t.type,
+    const b = t.bucket || 'needs';
+    if (!bucketGroups[b]) bucketGroups[b] = {};
+    
+    const subcat = t.subcategory || 'Uncategorized';
+    if (!bucketGroups[b][subcat]) {
+      bucketGroups[b][subcat] = {
+        name: subcat,
         total: 0,
         items: []
       };
     }
-    groups[t.category].total += t.amount;
-    groups[t.category].items.push(t);
-  });
 
-  // Load budgets to compute budget progress lines
-  const budgetLimits = (await db.budgets.toArray()).filter(b => !b.deleted);
-  const budgetMap = {};
-  budgetLimits.forEach(b => {
-    budgetMap[b.category] = b.limit;
+    bucketGroups[b][subcat].total += t.amount;
+    bucketGroups[b][subcat].items.push(t);
+    bucketTotals[b] += t.amount;
   });
 
   const fragment = document.createDocumentFragment();
 
-  // Render each group
-  Object.keys(groups).forEach(catName => {
-    const g = groups[catName];
-    
-    const groupDiv = document.createElement('div');
-    groupDiv.className = 'history-group';
+  // Render collapsible sections for each bucket in BUCKET_METADATA order
+  Object.keys(BUCKET_METADATA).forEach(bKey => {
+    const meta = BUCKET_METADATA[bKey];
+    const subcats = bucketGroups[bKey];
+    const total = bucketTotals[bKey];
+
+    // Only render the bucket section if it has transactions
+    if (total === 0) return;
+
+    const sectionDiv = document.createElement('div');
+    sectionDiv.className = 'bucket-history-section collapsed';
 
     const headerDiv = document.createElement('div');
-    headerDiv.className = 'group-header';
-    
-    const colorClass = g.type === 'income' ? 'var(--green)' : 'var(--red)';
-    
-    // Secured dynamic HTML injections with escapeHTML helper
+    headerDiv.className = 'bucket-history-header';
     headerDiv.innerHTML = `
-      <span>${escapeHTML(g.category)}</span>
-      <span class="group-sum" style="color: ${colorClass}">${formatCurrency(g.total)}</span>
+      <div class="bucket-history-title" style="color: ${meta.color}">
+        <span>${meta.icon}</span>
+        <span>${meta.name}</span>
+      </div>
+      <div class="bucket-history-right">
+        <span class="bucket-history-total" style="color: ${meta.color}">${formatCurrency(total)}</span>
+        <svg class="chevron-icon" viewBox="0 0 24 24"><path d="m19 9-7 7-7-7"/></svg>
+      </div>
     `;
-    groupDiv.appendChild(headerDiv);
 
-    // Budget line progress display (Expense only)
-    if (g.type === 'expense' && budgetMap[g.category]) {
-      const limit = budgetMap[g.category];
-      const pct = Math.min(((g.total / limit) * 100), 100);
-      
-      let color = 'green';
-      if (pct > 90) color = 'red';
-      else if (pct > 70) color = 'yellow';
-
-      const barWrapper = document.createElement('div');
-      barWrapper.className = 'budget-bar-container';
-      barWrapper.innerHTML = `<div class="budget-bar ${color}" style="width: ${pct}%"></div>`;
-      
-      const labelLimit = document.createElement('div');
-      labelLimit.style = 'font-size: 10px; color: var(--color-subtext); margin-top: 2px; text-align: right; font-family: var(--font-mono);';
-      labelLimit.textContent = `Spent: ${pct.toFixed(0)}% of ${formatCurrency(limit)}`;
-      
-      groupDiv.appendChild(barWrapper);
-      groupDiv.appendChild(labelLimit);
-    }
-
-    // Individual logs list
-    g.items.forEach(item => {
-      const itemEl = document.createElement('div');
-      itemEl.className = 'tx-item';
-      
-      // Fix Timezone Backward shift date parser: Local splits
-      const [y, m, d] = item.date.split('-').map(Number);
-      const formattedDate = new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-      const txColorClass = item.type === 'income' ? 'income' : 'expense';
-      const sign = item.type === 'income' ? '+' : '-';
-
-      // Secured Dynamic innerHTML notes with escapeHTML
-      itemEl.innerHTML = `
-        <div class="tx-details">
-          <span class="tx-note">${escapeHTML(item.note)}</span>
-          <span class="tx-date">${formattedDate}</span>
-        </div>
-        <span class="tx-amount ${txColorClass}">${sign}${formatCurrency(item.amount)}</span>
-      `;
-
-      itemEl.addEventListener('click', () => {
-        openEditDrawer(item);
-      });
-
-      groupDiv.appendChild(itemEl);
+    headerDiv.addEventListener('click', () => {
+      sectionDiv.classList.toggle('collapsed');
     });
 
-    fragment.appendChild(groupDiv);
+    const contentDiv = document.createElement('div');
+    contentDiv.className = 'bucket-history-content';
+
+    // Sort subcategories by total spending desc
+    const sortedSubcats = Object.values(subcats).sort((x, y) => y.total - x.total);
+
+    sortedSubcats.forEach(group => {
+      const subcatGroup = document.createElement('div');
+      subcatGroup.className = 'subcategory-group';
+
+      const subcatHeader = document.createElement('div');
+      subcatHeader.className = 'subcategory-header';
+      subcatHeader.innerHTML = `
+        <span>${escapeHTML(group.name)}</span>
+        <span class="subcategory-sum">${formatCurrency(group.total)}</span>
+      `;
+      subcatGroup.appendChild(subcatHeader);
+
+      group.items.forEach(item => {
+        const itemEl = document.createElement('div');
+        itemEl.className = 'tx-item';
+
+        const [y, m, d] = item.date.split('-').map(Number);
+        const formattedDate = new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+        const sign = item.bucket === 'income' ? '+' : '-';
+        const txColorClass = item.bucket === 'income' ? 'income' : 'expense';
+
+        itemEl.innerHTML = `
+          <div class="tx-details">
+            <span class="tx-note">${escapeHTML(item.note)}</span>
+            <span class="tx-date">${formattedDate}</span>
+          </div>
+          <span class="tx-amount ${txColorClass}">${sign}${formatCurrency(item.amount)}</span>
+        `;
+
+        itemEl.addEventListener('click', () => {
+          openEditDrawer(item);
+        });
+
+        subcatGroup.appendChild(itemEl);
+      });
+
+      contentDiv.appendChild(subcatGroup);
+    });
+
+    sectionDiv.appendChild(headerDiv);
+    sectionDiv.appendChild(contentDiv);
+    fragment.appendChild(sectionDiv);
   });
-  
+
   container.appendChild(fragment);
 }
 
@@ -522,6 +603,13 @@ function openEditDrawer(item) {
   document.getElementById('edit-tx-amount').value = item.amount;
   document.getElementById('edit-tx-note').value = item.note;
   document.getElementById('edit-tx-date').value = item.date;
+
+  // Set read-only labels
+  const meta = BUCKET_METADATA[item.bucket || 'needs'];
+  const bucketEl = document.getElementById('edit-tx-bucket');
+  bucketEl.textContent = meta.name;
+  bucketEl.style.color = meta.color;
+  document.getElementById('edit-tx-subcategory').textContent = item.subcategory || 'Uncategorized';
 
   document.getElementById('edit-drawer-overlay').classList.add('active');
   document.getElementById('edit-drawer').classList.add('active');
@@ -564,7 +652,7 @@ async function saveEditedTransaction() {
   try {
     await db.transactions.update(id, {
       amount: amount,
-      note: note || original.category,
+      note: note || original.subcategory,
       date: date,
       yearMonth: yearMonth
     });
@@ -587,6 +675,130 @@ async function deleteTransaction() {
       handleStorageError(err, "Delete Tx");
     }
   }
+}
+
+// Helper to retrieve key-value settings
+async function getSetting(key, defaultValue = null) {
+  const item = await db.settings.get(key);
+  return item ? item.value : defaultValue;
+}
+
+// Helper to save key-value settings
+async function saveSetting(key, value) {
+  await db.settings.put({ key: key, value: value });
+}
+
+async function renderBudgetHealth(transactions, ymStr) {
+  const container = document.getElementById('reports-budget-health-container');
+  if (!container) return;
+
+  const monthlyIncome = await getSetting('monthlyIncome', 0);
+  if (!monthlyIncome || monthlyIncome <= 0) {
+    container.innerHTML = `
+      <div class="card" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 20px;">
+        <span style="font-size: 24px;">💡</span>
+        <div style="font-weight: 700; font-size: 14px;">Set Monthly Income</div>
+        <div style="font-size: 12px; color: var(--color-subtext); line-height: 1.4;">
+          configure take-home income in settings to unlock 50/30/20 budget targets!
+        </div>
+        <button class="manager-btn" style="height: 36px; padding: 0 16px; margin-top: 4px;" onclick="switchTab('settings')">
+          GO TO SETTINGS
+        </button>
+      </div>
+    `;
+    return;
+  }
+
+  // Calculate actuals per bucket
+  const actuals = { needs: 0, wants: 0, savings: 0 };
+  transactions.forEach(t => {
+    if (t.bucket && actuals[t.bucket] !== undefined) {
+      actuals[t.bucket] += t.amount;
+    }
+  });
+
+  // 50/30/20 targets
+  const targets = {
+    needs: Math.round(monthlyIncome * 0.50),
+    wants: Math.round(monthlyIncome * 0.20),
+    savings: Math.round(monthlyIncome * 0.30)
+  };
+
+  const pct = {
+    needs: targets.needs > 0 ? (actuals.needs / targets.needs) * 100 : 0,
+    wants: targets.wants > 0 ? (actuals.wants / targets.wants) * 100 : 0,
+    savings: targets.savings > 0 ? (actuals.savings / targets.savings) * 100 : 0
+  };
+
+  // Color logic
+  const getSpendColor = (percent) => {
+    if (percent > 90) return 'var(--red)';
+    if (percent > 70) return '#f39c12'; // amber/yellow
+    return 'var(--green)';
+  };
+
+  const getSaveColor = (percent) => {
+    if (percent >= 100) return 'var(--green)';
+    if (percent >= 60) return '#f39c12'; // amber/yellow
+    return 'var(--red)';
+  };
+
+  const colors = {
+    needs: getSpendColor(pct.needs),
+    wants: getSpendColor(pct.wants),
+    savings: getSaveColor(pct.savings)
+  };
+
+  container.innerHTML = `
+    <div class="card" style="display: flex; flex-direction: column; gap: 14px;">
+      <div style="display: flex; justify-content: space-between; align-items: center;">
+        <span style="font-size: 13px; font-weight: 700; text-transform: uppercase; color: var(--color-subtext); letter-spacing: 0.5px;">Budget Health</span>
+        <span style="font-family: var(--font-mono); font-size: 11px; color: var(--color-subtext);">Target Income: ${formatCurrency(monthlyIncome)}</span>
+      </div>
+
+      <div class="health-row">
+        <div class="health-info">
+          <div class="health-label">🏠 <span>Needs (50%)</span></div>
+          <div class="health-values">
+            <span>${formatCurrency(actuals.needs)}</span> / 
+            <span style="color: var(--color-subtext);">${formatCurrency(targets.needs)}</span>
+            <span class="health-pct" style="color: ${colors.needs}; margin-left: 6px;">${pct.needs.toFixed(0)}%</span>
+          </div>
+        </div>
+        <div class="health-progress-container">
+          <div class="health-progress-bar" style="width: ${Math.min(pct.needs, 100)}%; background-color: ${colors.needs};"></div>
+        </div>
+      </div>
+
+      <div class="health-row">
+        <div class="health-info">
+          <div class="health-label">🎮 <span>Wants (20%)</span></div>
+          <div class="health-values">
+            <span>${formatCurrency(actuals.wants)}</span> / 
+            <span style="color: var(--color-subtext);">${formatCurrency(targets.wants)}</span>
+            <span class="health-pct" style="color: ${colors.wants}; margin-left: 6px;">${pct.wants.toFixed(0)}%</span>
+          </div>
+        </div>
+        <div class="health-progress-container">
+          <div class="health-progress-bar" style="width: ${Math.min(pct.wants, 100)}%; background-color: ${colors.wants};"></div>
+        </div>
+      </div>
+
+      <div class="health-row">
+        <div class="health-info">
+          <div class="health-label">🏦 <span>Savings (30%)</span></div>
+          <div class="health-values">
+            <span>${formatCurrency(actuals.savings)}</span> / 
+            <span style="color: var(--color-subtext);">${formatCurrency(targets.savings)}</span>
+            <span class="health-pct" style="color: ${colors.savings}; margin-left: 6px;">${pct.savings.toFixed(0)}%</span>
+          </div>
+        </div>
+        <div class="health-progress-container">
+          <div class="health-progress-bar" style="width: ${Math.min(pct.savings, 100)}%; background-color: ${colors.savings};"></div>
+        </div>
+      </div>
+    </div>
+  `;
 }
 
 // ----------------------------------------------------
@@ -642,11 +854,12 @@ async function loadReports() {
   const expenseBreakdown = {};
 
   transactions.forEach(t => {
-    if (t.type === 'income') {
+    if (t.bucket === 'income') {
       totalIncome += t.amount;
     } else {
       totalExpense += t.amount;
-      expenseBreakdown[t.category] = (expenseBreakdown[t.category] || 0) + t.amount;
+      const cat = t.subcategory || 'Uncategorized';
+      expenseBreakdown[cat] = (expenseBreakdown[cat] || 0) + t.amount;
     }
   });
 
@@ -664,6 +877,9 @@ async function loadReports() {
     netCard.style.background = 'var(--red-light)';
   }
 
+  // Render budget health row
+  await renderBudgetHealth(transactions, ymStr);
+
   // 1. Doughnut Chart — Expense breakdown
   renderPieChart(expenseBreakdown);
 
@@ -671,21 +887,29 @@ async function loadReports() {
   await renderBarChart();
 }
 
-function renderPieChart(breakdown) {
+function renderPieChart(transactions) {
   if (state.reports.pieChart) {
     state.reports.pieChart.destroy();
   }
 
-  const categories = Object.keys(breakdown);
-  const totals = Object.values(breakdown);
+  const actuals = { Needs: 0, Wants: 0, Savings: 0 };
+  transactions.forEach(t => {
+    if (t.bucket === 'needs') actuals.Needs += t.amount;
+    else if (t.bucket === 'wants') actuals.Wants += t.amount;
+    else if (t.bucket === 'savings') actuals.Savings += t.amount;
+  });
+
+  const buckets = Object.keys(actuals);
+  const totals = Object.values(actuals);
+  const nonZero = totals.some(t => t > 0);
 
   const ctx = document.getElementById('reports-pie-chart').getContext('2d');
 
-  if (categories.length === 0) {
+  if (!nonZero) {
     state.reports.pieChart = new Chart(ctx, {
       type: 'doughnut',
       data: {
-        labels: ['No Expenses'],
+        labels: ['No Activity'],
         datasets: [{
           data: [1],
           backgroundColor: ['#e8e4db'],
@@ -695,7 +919,7 @@ function renderPieChart(breakdown) {
       options: {
         responsive: true,
         maintainAspectRatio: false,
-        animation: false, // Turn off animation to save mobile CPU/battery
+        animation: false,
         plugins: {
           legend: {
             position: 'bottom',
@@ -707,22 +931,39 @@ function renderPieChart(breakdown) {
     return;
   }
 
-  const colors = ['#1b40d3', '#9e2315', '#135d38', '#f39c12', '#9b59b6', '#34495e', '#1abc9c', '#d35400'];
+  // Filter out zero categories so the chart legend is clean!
+  const finalLabels = [];
+  const finalData = [];
+  const finalColors = [];
+
+  const colorMap = {
+    Needs: '#1b40d3',
+    Wants: '#c27806',
+    Savings: '#7c3aed'
+  };
+
+  buckets.forEach((b, idx) => {
+    if (totals[idx] > 0) {
+      finalLabels.push(b);
+      finalData.push(totals[idx]);
+      finalColors.push(colorMap[b]);
+    }
+  });
 
   state.reports.pieChart = new Chart(ctx, {
     type: 'doughnut',
     data: {
-      labels: categories,
+      labels: finalLabels,
       datasets: [{
-        data: totals,
-        backgroundColor: colors.slice(0, categories.length),
+        data: finalData,
+        backgroundColor: finalColors,
         borderWidth: 1
       }]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      animation: false, // Throttled animation saves battery
+      animation: false,
       plugins: {
         legend: {
           position: 'bottom',
@@ -749,7 +990,9 @@ async function renderBarChart() {
   const currentRenderId = ++barChartRenderId; // Anti-race condition counter
   const labels = [];
   const incomes = [];
-  const expenses = [];
+  const needs = [];
+  const wants = [];
+  const savings = [];
 
   const today = new Date();
   const monthOffsets = [5, 4, 3, 2, 1, 0];
@@ -769,13 +1012,19 @@ async function renderBarChart() {
       .then(list => {
         const activeList = list.filter(t => !t.deleted);
         let inc = 0;
-        let exp = 0;
+        let nds = 0;
+        let wnt = 0;
+        let svg = 0;
         activeList.forEach(t => {
-          if (t.type === 'income') inc += t.amount;
-          else exp += t.amount;
+          if (t.bucket === 'income') inc += t.amount;
+          else if (t.bucket === 'needs') nds += t.amount;
+          else if (t.bucket === 'wants') wnt += t.amount;
+          else if (t.bucket === 'savings') svg += t.amount;
         });
         incomes[index] = inc;
-        expenses[index] = exp;
+        needs[index] = nds;
+        wants[index] = wnt;
+        savings[index] = svg;
       });
   });
 
@@ -798,13 +1047,25 @@ async function renderBarChart() {
         {
           label: 'Income',
           data: incomes,
-          backgroundColor: '#135d38',
+          backgroundColor: '#135d38', // green
           borderRadius: 4
         },
         {
-          label: 'Expense',
-          data: expenses,
-          backgroundColor: '#9e2315',
+          label: 'Needs',
+          data: needs,
+          backgroundColor: '#1b40d3', // blue
+          borderRadius: 4
+        },
+        {
+          label: 'Wants',
+          data: wants,
+          backgroundColor: '#c27806', // amber
+          borderRadius: 4
+        },
+        {
+          label: 'Savings',
+          data: savings,
+          backgroundColor: '#7c3aed', // purple
           borderRadius: 4
         }
       ]
@@ -848,28 +1109,50 @@ function changeReportsMonth(direction) {
 // 7. Settings View (Categories, Budgets, JSON Data)
 // ----------------------------------------------------
 async function loadSettings() {
-  renderSettingsCategories();
-  renderSettingsBudgets();
+  const income = await getSetting('monthlyIncome', 0);
+  const incomeInput = document.getElementById('settings-income-input');
+  if (incomeInput) {
+    incomeInput.value = income > 0 ? income : '';
+  }
+  updateIncomeTargetsPreview(income);
+  await renderSettingsSubcategories();
 }
 
-async function renderSettingsCategories() {
+function updateIncomeTargetsPreview(income) {
+  const previewEl = document.getElementById('settings-income-targets-preview');
+  if (!previewEl) return;
+  const needs = Math.round(income * 0.50);
+  const wants = Math.round(income * 0.20);
+  const savings = Math.round(income * 0.30);
+  previewEl.textContent = `Needs: ${formatCurrency(needs)} · Wants: ${formatCurrency(wants)} · Savings: ${formatCurrency(savings)}`;
+}
+
+async function saveMonthlyIncome() {
+  const incomeInput = document.getElementById('settings-income-input');
+  if (!incomeInput) return;
+  const val = Number(incomeInput.value);
+  await saveSetting('monthlyIncome', val);
+  updateIncomeTargetsPreview(val);
+}
+
+async function renderSettingsSubcategories() {
   const listEl = document.getElementById('settings-categories-list');
+  if (!listEl) return;
   listEl.innerHTML = '';
 
-  const list = (await db.categories
-    .where('type')
-    .equals(state.settings.type)
-    .toArray()).filter(c => !c.deleted);
+  const list = (await db.subcategories
+    .where('bucket')
+    .equals(state.settings.bucket)
+    .toArray()).filter(s => !s.deleted);
 
   const fragment = document.createDocumentFragment(); 
-  list.forEach(c => {
+  list.forEach(s => {
     const itemDiv = document.createElement('div');
     itemDiv.className = 'manager-item';
     
-    // Secured innerHTML and attributes with escapeHTML and added ARIA buttons
     itemDiv.innerHTML = `
-      <span class="manager-item-name">${escapeHTML(c.name)}</span>
-      <button class="btn-delete-item" data-id="${c.id}" data-name="${escapeHTML(c.name)}" aria-label="Delete category ${escapeHTML(c.name)}">
+      <span class="manager-item-name">${escapeHTML(s.name)}</span>
+      <button class="btn-delete-item" data-id="${s.id}" data-name="${escapeHTML(s.name)}" aria-label="Delete subcategory ${escapeHTML(s.name)}">
         <svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
       </button>
     `;
@@ -877,7 +1160,7 @@ async function renderSettingsCategories() {
     itemDiv.querySelector('.btn-delete-item').addEventListener('click', async (e) => {
       const id = e.currentTarget.dataset.id;
       const name = e.currentTarget.dataset.name;
-      await deleteCategory(id, name);
+      await deleteSubcategory(id, name);
     });
 
     fragment.appendChild(itemDiv);
@@ -885,171 +1168,60 @@ async function renderSettingsCategories() {
   listEl.appendChild(fragment);
 }
 
-async function addCategory() {
+async function addSubcategory() {
   const input = document.getElementById('settings-new-cat-input');
+  if (!input) return;
   const name = input.value.trim();
 
   if (!name) {
-    alert('pls enter a category name');
+    alert('pls enter a subcategory name');
     return;
   }
 
-  // Fix Dexie compound query crash: Use safe in-memory validation
-  const exists = (await db.categories
-    .where('type')
-    .equals(state.settings.type)
+  // Check duplicate in-memory
+  const exists = (await db.subcategories
+    .where('bucket')
+    .equals(state.settings.bucket)
     .toArray())
-    .filter(c => !c.deleted && c.name.toLowerCase() === name.toLowerCase())[0];
+    .filter(s => !s.deleted && s.name.toLowerCase() === name.toLowerCase())[0];
 
   if (exists) {
-    alert('this category name already exists!');
+    alert('this subcategory name already exists in this bucket!');
     return;
   }
 
   try {
-    await db.categories.add({
+    await db.subcategories.add({
       id: crypto.randomUUID ? crypto.randomUUID() : generateUUID(),
       name: name,
-      type: state.settings.type,
+      bucket: state.settings.bucket,
       deleted: 0
     });
     input.value = '';
-    renderSettingsCategories();
-    
-    if (state.settings.type === 'expense') {
-      renderBudgetSelectOptions();
-    }
+    await renderSettingsSubcategories();
   } catch (err) {
-    handleStorageError(err, "Add Category");
+    handleStorageError(err, "Add Subcategory");
   }
 }
 
-async function deleteCategory(id, name) {
+async function deleteSubcategory(id, name) {
+  // Check active transactions
   const txCount = (await db.transactions
-    .where('category')
+    .where('subcategory')
     .equals(name)
-    .and(t => t.type === state.settings.type)
+    .and(t => t.bucket === state.settings.bucket)
     .toArray()).filter(t => !t.deleted).length;
 
   if (txCount > 0) {
-    const proceed = confirm(`⚠️ Warning: There are ${txCount} transaction(s) logged under "${name}". If you delete this category, these logs will remain but their category classification will be orphaned. Do you want to proceed?`);
+    const proceed = confirm(`⚠️ Warning: There are ${txCount} transaction(s) logged under "${name}". If you delete this subcategory, these logs will remain but their subcategory classification will be orphaned. Do you want to proceed?`);
     if (!proceed) return;
   }
 
   try {
-    // Soft delete category
-    await db.categories.update(id, { deleted: 1 });
-    
-    if (state.settings.type === 'expense') {
-      const existingB = await db.budgets.where('category').equals(name).first();
-      if (existingB) {
-        await db.budgets.update(existingB.id, { deleted: 1 });
-      }
-    }
-
-    renderSettingsCategories();
-    renderSettingsBudgets();
+    await db.subcategories.update(id, { deleted: 1 });
+    await renderSettingsSubcategories();
   } catch (err) {
-    handleStorageError(err, "Delete Category");
-  }
-}
-
-// Budget setting manager
-async function renderBudgetSelectOptions() {
-  const select = document.getElementById('settings-budget-select');
-  select.innerHTML = '';
-
-  const list = (await db.categories
-    .where('type')
-    .equals('expense')
-    .toArray()).filter(c => !c.deleted);
-
-  const fragment = document.createDocumentFragment();
-  list.forEach(c => {
-    const opt = document.createElement('option');
-    opt.value = c.name;
-    opt.textContent = c.name;
-    fragment.appendChild(opt);
-  });
-  select.appendChild(fragment);
-}
-
-async function renderSettingsBudgets() {
-  await renderBudgetSelectOptions();
-  
-  const listEl = document.getElementById('settings-budgets-list');
-  listEl.innerHTML = '';
-
-  const budgets = (await db.budgets.toArray()).filter(b => !b.deleted);
-
-  if (budgets.length === 0) {
-    listEl.innerHTML = `<span style="font-size: 13px; text-align: center; color: var(--color-subtext); padding: 12px 0;">No limits set yet.</span>`;
-    return;
-  }
-
-  const fragment = document.createDocumentFragment(); 
-  budgets.forEach(b => {
-    const itemDiv = document.createElement('div');
-    itemDiv.className = 'manager-item';
-    
-    // Secure dynamically generated items with escapeHTML (Removed double escaping inside aria-label)
-    itemDiv.innerHTML = `
-      <span class="manager-item-name">${escapeHTML(b.category)}</span>
-      <div style="display: flex; align-items: center; gap: 10px;">
-        <span class="manager-item-val">${formatCurrency(b.limit)}</span>
-        <button class="btn-delete-item" data-id="${b.id}" data-category="${escapeHTML(b.category)}" aria-label="Delete budget limit for ${escapeHTML(b.category)}">
-          <svg viewBox="0 0 24 24"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
-        </button>
-      </div>
-    `;
-
-    itemDiv.querySelector('.btn-delete-item').addEventListener('click', async (e) => {
-      const id = e.currentTarget.dataset.id;
-      const category = e.currentTarget.dataset.category;
-      if (confirm(`Remove monthly budget limit for ${category}?`)) {
-        await db.budgets.update(id, { deleted: 1 });
-        renderSettingsBudgets();
-      }
-    });
-
-    fragment.appendChild(itemDiv);
-  });
-  listEl.appendChild(fragment);
-}
-
-async function setCategoryBudget() {
-  const select = document.getElementById('settings-budget-select');
-  const limitInput = document.getElementById('settings-budget-input');
-  
-  const category = select.value;
-  const limit = Number(limitInput.value);
-
-  if (!category) {
-    alert('pls select an expense category first');
-    return;
-  }
-
-  if (!limit || limit <= 0) {
-    alert('pls enter a limit amount greater than ₹0');
-    return;
-  }
-
-  try {
-    const existing = await db.budgets.where('category').equals(category).first();
-    if (existing) {
-      await db.budgets.update(existing.id, { limit: limit, deleted: 0 });
-    } else {
-      await db.budgets.add({
-        id: crypto.randomUUID ? crypto.randomUUID() : generateUUID(),
-        category: category,
-        limit: limit,
-        deleted: 0
-      });
-    }
-    limitInput.value = '';
-    renderSettingsBudgets();
-  } catch (err) {
-    handleStorageError(err, "Set Category Budget");
+    handleStorageError(err, "Delete Subcategory");
   }
 }
 
@@ -1061,25 +1233,24 @@ async function exportDataToJSON() {
   const filePrefix = prefixInput.value.trim() || 'hamster_backup';
 
   const transactions = await db.transactions.toArray();
-  const categories = await db.categories.toArray();
-  const budgets = await db.budgets.toArray();
+  const subcategories = await db.subcategories.toArray();
+  const settings = await db.settings.toArray();
 
   const payload = {
     app: 'hamster',
-    version: 2, // Upgraded backup schema version to reflect string UUID keys
+    version: 3, // Upgraded backup schema version to 3
     exportedAt: new Date().toISOString(),
     transactions: transactions,
-    categories: categories,
-    budgets: budgets
+    subcategories: subcategories,
+    settings: settings
   };
 
   const dataStr = JSON.stringify(payload, null, 2);
-  // Fix download issues on Android: Use Blob URL instead of size-restricted Data URI 
   const blob = new Blob([dataStr], { type: 'application/json;charset=utf-8' });
   const dataUri = URL.createObjectURL(blob);
 
   const today = new Date().toISOString().split('T')[0];
-  const filename = `${filePrefix}_${today}.json`;
+  const filename = `${filePrefix}_v3_${today}.json`;
 
   const link = document.createElement('a');
   link.setAttribute('href', dataUri);
@@ -1099,77 +1270,128 @@ function triggerImportFileSelector() {
 function normalizeAndValidateBackup(data) {
   if (!data || typeof data !== 'object') return null;
   if (data.app !== 'hamster') return null;
-  if (!Array.isArray(data.transactions) || !Array.isArray(data.categories) || !Array.isArray(data.budgets)) return null;
 
-  // Normalize Categories
-  const normalizedCats = [];
-  for (const c of data.categories) {
-    if (!c || typeof c !== 'object') continue;
-    const name = String(c.name || '').trim();
-    const type = String(c.type || 'expense').trim();
-    if (!name) continue;
-    normalizedCats.push({
-      id: c.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
-      name: name,
-      type: type,
-      deleted: c.deleted !== undefined ? Number(c.deleted) : 0,
-      createdAt: c.createdAt || Date.now(),
-      updatedAt: c.updatedAt || Date.now()
-    });
+  // Let's check version
+  const version = Number(data.version || 1);
+
+  if (version >= 3) {
+    // Direct validation of V3 schema
+    if (!Array.isArray(data.transactions) || !Array.isArray(data.subcategories) || !Array.isArray(data.settings)) return null;
+
+    const normalizedTx = [];
+    for (const tx of data.transactions) {
+      if (!tx || typeof tx !== 'object') continue;
+      const bucket = String(tx.bucket || 'needs').trim();
+      const subcat = String(tx.subcategory || 'Other').trim();
+      const amount = Math.round(Number(tx.amount || 0));
+      const date = String(tx.date || '').trim();
+      if (amount <= 0 || !date) continue;
+      const dateParts = date.split('-');
+      if (dateParts.length !== 3) continue;
+      const yearMonth = tx.yearMonth || `${dateParts[0]}-${dateParts[1].padStart(2, '0')}`;
+
+      normalizedTx.push({
+        id: tx.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+        bucket: bucket,
+        subcategory: subcat,
+        amount: amount,
+        note: String(tx.note || subcat).trim(),
+        date: date,
+        yearMonth: yearMonth,
+        deleted: tx.deleted !== undefined ? Number(tx.deleted) : 0,
+        createdAt: tx.createdAt || Date.now(),
+        updatedAt: tx.updatedAt || Date.now()
+      });
+    }
+
+    const normalizedSubcats = [];
+    for (const s of data.subcategories) {
+      if (!s || typeof s !== 'object') continue;
+      const name = String(s.name || '').trim();
+      const bucket = String(s.bucket || 'needs').trim();
+      if (!name) continue;
+      normalizedSubcats.push({
+        id: s.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+        name: name,
+        bucket: bucket,
+        deleted: s.deleted !== undefined ? Number(s.deleted) : 0,
+        createdAt: s.createdAt || Date.now(),
+        updatedAt: s.updatedAt || Date.now()
+      });
+    }
+
+    const normalizedSettings = [];
+    for (const set of data.settings) {
+      if (!set || typeof set !== 'object') continue;
+      const key = String(set.key || '').trim();
+      if (!key) continue;
+      normalizedSettings.push({
+        key: key,
+        value: set.value
+      });
+    }
+
+    return {
+      version: 3,
+      transactions: normalizedTx,
+      subcategories: normalizedSubcats,
+      settings: normalizedSettings
+    };
+  } else {
+    // Migrate V1/V2 schema to V3 schema
+    if (!Array.isArray(data.transactions) || !Array.isArray(data.categories)) return null;
+
+    // Migrate Categories to Subcategories
+    const normalizedSubcats = [];
+    for (const c of data.categories) {
+      if (!c || typeof c !== 'object') continue;
+      const name = String(c.name || '').trim();
+      const type = String(c.type || 'expense').trim();
+      if (!name) continue;
+      normalizedSubcats.push({
+        id: c.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+        name: name,
+        bucket: type === 'income' ? 'income' : 'needs', // Default maps to income/needs
+        deleted: c.deleted !== undefined ? Number(c.deleted) : 0,
+        createdAt: c.createdAt || Date.now(),
+        updatedAt: c.updatedAt || Date.now()
+      });
+    }
+
+    // Migrate Transactions
+    const normalizedTx = [];
+    for (const tx of data.transactions) {
+      if (!tx || typeof tx !== 'object') continue;
+      const category = String(tx.category || 'Other').trim();
+      const amount = Math.round(Number(tx.amount || 0));
+      const type = String(tx.type || 'expense').trim();
+      const date = String(tx.date || '').trim();
+      if (amount <= 0 || !date) continue;
+      const dateParts = date.split('-');
+      if (dateParts.length !== 3) continue;
+      const yearMonth = tx.yearMonth || `${dateParts[0]}-${dateParts[1].padStart(2, '0')}`;
+
+      normalizedTx.push({
+        id: tx.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+        bucket: type === 'income' ? 'income' : 'needs',
+        subcategory: category,
+        amount: amount,
+        note: String(tx.note || category).trim(),
+        date: date,
+        yearMonth: yearMonth,
+        deleted: tx.deleted !== undefined ? Number(tx.deleted) : 0,
+        createdAt: tx.createdAt || Date.now(),
+        updatedAt: tx.updatedAt || Date.now()
+      });
+    }
+
+    return {
+      version: 3,
+      transactions: normalizedTx,
+      subcategories: normalizedSubcats,
+      settings: [] 
+    };
   }
-
-  // Normalize Budgets
-  const normalizedBudgets = [];
-  for (const b of data.budgets) {
-    if (!b || typeof b !== 'object') continue;
-    const category = String(b.category || '').trim();
-    const limit = Math.round(Number(b.limit || 0));
-    if (!category || limit <= 0) continue;
-    normalizedBudgets.push({
-      id: b.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
-      category: category,
-      limit: limit,
-      deleted: b.deleted !== undefined ? Number(b.deleted) : 0,
-      createdAt: b.createdAt || Date.now(),
-      updatedAt: b.updatedAt || Date.now()
-    });
-  }
-
-  // Normalize Transactions
-  const normalizedTx = [];
-  for (const tx of data.transactions) {
-    if (!tx || typeof tx !== 'object') continue;
-    const category = String(tx.category || '').trim();
-    const amount = Math.round(Number(tx.amount || 0));
-    const type = String(tx.type || 'expense').trim();
-    const date = String(tx.date || '').trim();
-    if (!category || amount <= 0 || !date) continue;
-
-    const dateParts = date.split('-');
-    if (dateParts.length !== 3) continue;
-
-    // Recalculate compound index helper yearMonth on the fly if missing
-    const yearMonth = tx.yearMonth || `${dateParts[0]}-${dateParts[1].padStart(2, '0')}`;
-
-    normalizedTx.push({
-      id: tx.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
-      category: category,
-      amount: amount,
-      type: type,
-      date: date,
-      yearMonth: yearMonth,
-      note: String(tx.note || category).trim(),
-      deleted: tx.deleted !== undefined ? Number(tx.deleted) : 0,
-      createdAt: tx.createdAt || Date.now(),
-      updatedAt: tx.updatedAt || Date.now()
-    });
-  }
-
-  return {
-    transactions: normalizedTx,
-    categories: normalizedCats,
-    budgets: normalizedBudgets
-  };
 }
 
 async function handleImportFile(event) {
@@ -1187,29 +1409,31 @@ async function handleImportFile(event) {
         return;
       }
 
-      const overwrite = confirm('Importing backup will OVERWRITE your current local transactions, categories, and budgets. Do you want to proceed?');
+      const overwrite = confirm('Importing backup will OVERWRITE your current local transactions, subcategories, and settings. Do you want to proceed?');
       if (!overwrite) return;
 
-      // Re-seed defaults if the backup had empty categories list
-      if (normalized.categories.length === 0) {
-        normalized.categories = DEFAULT_CATEGORIES.map(c => ({
+      // Re-seed defaults if subcategories list was empty
+      if (normalized.subcategories.length === 0) {
+        normalized.subcategories = DEFAULT_SUBCATEGORIES.map(s => ({
           id: crypto.randomUUID ? crypto.randomUUID() : generateUUID(),
-          name: c.name,
-          type: c.type,
+          name: s.name,
+          bucket: s.bucket,
           deleted: 0,
           createdAt: Date.now(),
           updatedAt: Date.now()
         }));
       }
 
-      await db.transaction('rw', [db.transactions, db.categories, db.budgets], async () => {
+      await db.transaction('rw', [db.transactions, db.subcategories, db.settings], async () => {
         await db.transactions.clear();
-        await db.categories.clear();
-        await db.budgets.clear();
+        await db.subcategories.clear();
+        await db.settings.clear();
 
         await db.transactions.bulkAdd(normalized.transactions);
-        await db.categories.bulkAdd(normalized.categories);
-        await db.budgets.bulkAdd(normalized.budgets);
+        await db.subcategories.bulkAdd(normalized.subcategories);
+        if (normalized.settings.length > 0) {
+          await db.settings.bulkAdd(normalized.settings);
+        }
       });
 
       alert('🎉 Data restored successfully from backup!');
@@ -1222,22 +1446,22 @@ async function handleImportFile(event) {
   event.target.value = '';
 }
 
-// Safety clear: auto-export Blob download. Removed vulnerable localStorage triggers
+// Safety clear: auto-export Blob download
 async function safetyPreWipeClear() {
-  if (confirm('🚨 Warning: This will clear all transactions, budgets, and categories. App will seed default categories and auto-download a copy of your backup first. Continue?')) {
+  if (confirm('🚨 Warning: This will clear all transactions, subcategories, and settings. App will seed defaults and auto-download a copy of your backup first. Continue?')) {
     try {
       // 1. Force instant export backup first!
       await exportDataToJSON();
       
       // 2. Wipe database
-      await db.transaction('rw', [db.transactions, db.categories, db.budgets], async () => {
+      await db.transaction('rw', [db.transactions, db.subcategories, db.settings], async () => {
         await db.transactions.clear();
-        await db.categories.clear();
-        await db.budgets.clear();
+        await db.subcategories.clear();
+        await db.settings.clear();
       });
 
-      // 3. Re-seed default categories
-      await seedDefaultCategories();
+      // 3. Re-seed default subcategories
+      await seedDefaultSubcategories();
 
       alert('🎉 Database wiped. Recovery backup downloaded to your Downloads folder!');
       switchTab('home');
@@ -1263,18 +1487,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // Bind Toggle switches
-  document.getElementById('toggle-expense').addEventListener('click', () => {
-    state.home.type = 'expense';
-    document.getElementById('toggle-income').classList.remove('active');
-    document.getElementById('toggle-expense').classList.add('active');
-    renderHomeCategories();
-  });
-
-  document.getElementById('toggle-income').addEventListener('click', () => {
-    state.home.type = 'income';
-    document.getElementById('toggle-expense').classList.remove('active');
-    document.getElementById('toggle-income').classList.add('active');
-    renderHomeCategories();
+  // Bind Bucket Sidebar Buttons
+  const bucketButtons = ['needs', 'wants', 'savings', 'income'];
+  bucketButtons.forEach(b => {
+    const btn = document.getElementById(`bucket-btn-${b}`);
+    if (btn) {
+      btn.addEventListener('click', () => {
+        state.home.bucket = b;
+        bucketButtons.forEach(x => {
+          document.getElementById(`bucket-btn-${x}`).classList.remove('active');
+        });
+        btn.classList.add('active');
+        renderHomeSubcategories();
+      });
+    }
   });
 
   // Bind Numpad button clicks
@@ -1316,22 +1542,34 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('reports-next-month').addEventListener('click', () => changeReportsMonth(1));
 
   // Settings toggles & managers
-  document.getElementById('settings-toggle-expense').addEventListener('click', () => {
-    state.settings.type = 'expense';
-    document.getElementById('settings-toggle-income').classList.remove('active');
-    document.getElementById('settings-toggle-expense').classList.add('active');
-    renderSettingsCategories();
+  const incomeInput = document.getElementById('settings-income-input');
+  if (incomeInput) {
+    incomeInput.addEventListener('blur', saveMonthlyIncome);
+    incomeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        saveMonthlyIncome();
+        incomeInput.blur();
+      }
+    });
+  }
+
+  const settingsTabs = ['needs', 'wants', 'savings', 'income'];
+  settingsTabs.forEach(b => {
+    const btn = document.getElementById(`settings-tab-${b}`);
+    if (btn) {
+      btn.addEventListener('click', () => {
+        state.settings.bucket = b;
+        settingsTabs.forEach(x => {
+          document.getElementById(`settings-tab-${x}`).classList.remove('active');
+        });
+        btn.classList.add('active');
+        renderSettingsSubcategories();
+      });
+    }
   });
 
-  document.getElementById('settings-toggle-income').addEventListener('click', () => {
-    state.settings.type = 'income';
-    document.getElementById('settings-toggle-expense').classList.remove('active');
-    document.getElementById('settings-toggle-income').classList.add('active');
-    renderSettingsCategories();
-  });
-
-  document.getElementById('btn-settings-add-cat').addEventListener('click', addCategory);
-  document.getElementById('btn-settings-set-budget').addEventListener('click', setCategoryBudget);
+  document.getElementById('btn-settings-add-cat').addEventListener('click', addSubcategory);
 
   // Backup events
   document.getElementById('btn-export-data').addEventListener('click', exportDataToJSON);

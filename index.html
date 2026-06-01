@@ -43,6 +43,16 @@
       --green-light: rgba(19, 93, 56, 0.08);
       --red: #9e2315; 
       --red-light: rgba(158, 35, 21, 0.08);
+
+      --color-income: #135d38;
+      --color-needs: #1b40d3;
+      --color-wants: #c27806;
+      --color-savings: #7c3aed;
+      
+      --color-income-light: rgba(19, 93, 56, 0.08);
+      --color-needs-light: rgba(27, 64, 211, 0.08);
+      --color-wants-light: rgba(194, 120, 6, 0.08);
+      --color-savings-light: rgba(124, 58, 237, 0.08);
       
       --font-sans: 'DM Sans', sans-serif;
       --font-mono: 'IBM Plex Mono', monospace;
@@ -280,18 +290,102 @@
       transform: scale(0.95);
     }
 
-    .category-chip.active.expense {
-      background-color: var(--red-light);
-      border-color: var(--red);
-      color: var(--red);
+    .category-chip.active.needs {
+      background-color: var(--color-needs-light);
+      border-color: var(--color-needs);
+      color: var(--color-needs);
+      font-weight: 600;
+    }
+
+    .category-chip.active.wants {
+      background-color: var(--color-wants-light);
+      border-color: var(--color-wants);
+      color: var(--color-wants);
+      font-weight: 600;
+    }
+
+    .category-chip.active.savings {
+      background-color: var(--color-savings-light);
+      border-color: var(--color-savings);
+      color: var(--color-savings);
       font-weight: 600;
     }
 
     .category-chip.active.income {
-      background-color: var(--green-light);
-      border-color: var(--green);
-      color: var(--green);
+      background-color: var(--color-income-light);
+      border-color: var(--color-income);
+      color: var(--color-income);
       font-weight: 600;
+    }
+
+    /* Bucket Sidebar Buttons */
+    .bucket-sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      width: 56px;
+      flex-shrink: 0;
+      align-items: center;
+      border-right: 1px solid var(--color-border);
+      padding-right: 8px;
+    }
+
+    .bucket-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      width: 48px;
+      height: 60px;
+      border: 1px solid var(--color-border);
+      background: var(--bg-card);
+      border-radius: var(--radius-sm);
+      cursor: pointer;
+      color: var(--color-subtext);
+      transition: all 0.15s ease;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+      -webkit-user-select: none;
+      gap: 3px;
+    }
+
+    .bucket-btn .bucket-icon {
+      font-size: 18px;
+    }
+
+    .bucket-btn .bucket-label {
+      font-size: 9px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.2px;
+    }
+
+    .bucket-btn:active {
+      transform: scale(0.92);
+    }
+
+    .bucket-btn.active.needs {
+      background-color: var(--color-needs-light);
+      border-color: var(--color-needs);
+      color: var(--color-needs);
+    }
+
+    .bucket-btn.active.wants {
+      background-color: var(--color-wants-light);
+      border-color: var(--color-wants);
+      color: var(--color-wants);
+    }
+
+    .bucket-btn.active.savings {
+      background-color: var(--color-savings-light);
+      border-color: var(--color-savings);
+      color: var(--color-savings);
+    }
+
+    .bucket-btn.active.income {
+      background-color: var(--color-income-light);
+      border-color: var(--color-income);
+      color: var(--color-income);
     }
 
     /* Amount display */
@@ -999,6 +1093,134 @@
         width: 100%;
       }
     }
+
+    /* Budget Health Row Styles */
+    .health-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      margin-bottom: 12px;
+    }
+    .health-row:last-child {
+      margin-bottom: 0;
+    }
+    .health-info {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .health-label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .health-values {
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .health-pct {
+      font-weight: 700;
+    }
+    .health-progress-container {
+      width: 100%;
+      height: 8px;
+      background: var(--bg-app);
+      border-radius: 4px;
+      overflow: hidden;
+      position: relative;
+    }
+    .health-progress-bar {
+      height: 100%;
+      border-radius: 4px;
+      transition: width 0.3s ease, background-color 0.3s;
+    }
+
+    /* Bucket History Styles */
+    .bucket-history-section {
+      background: var(--bg-card);
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+      margin-bottom: 12px;
+      box-shadow: var(--shadow-sm);
+    }
+    .bucket-history-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 16px;
+      cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      background: #fafaf9;
+      transition: background 0.15s ease;
+    }
+    .bucket-history-header:hover {
+      background: #f5f5f4;
+    }
+    .bucket-history-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 700;
+      font-size: 14px;
+      text-transform: uppercase;
+      letter-spacing: 0.3px;
+    }
+    .bucket-history-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .bucket-history-total {
+      font-family: var(--font-mono);
+      font-weight: 700;
+      font-size: 14px;
+    }
+    .bucket-history-header .chevron-icon {
+      width: 16px;
+      height: 16px;
+      stroke: var(--color-subtext);
+      stroke-width: 2.5;
+      fill: none;
+      transition: transform 0.2s ease;
+    }
+    .bucket-history-section.collapsed .bucket-history-header .chevron-icon {
+      transform: rotate(-90deg);
+    }
+    .bucket-history-content {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      border-top: 1px solid var(--color-border);
+    }
+    .bucket-history-section.collapsed .bucket-history-content {
+      display: none;
+    }
+    .subcategory-group {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .subcategory-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--color-subtext);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      padding: 0 2px;
+      border-bottom: 1px dashed var(--color-border);
+      padding-bottom: 4px;
+    }
+    .subcategory-sum {
+      font-family: var(--font-mono);
+    }
   </style>
 </head>
 <body>
@@ -1014,51 +1236,76 @@
           <div id="home-balance" class="header-balance">₹0</div>
         </div>
 
-        <!-- Expense / Income toggle switch -->
-        <div class="toggle-group">
-          <button id="toggle-expense" class="toggle-btn active expense">EXPENSE</button>
-          <button id="toggle-income" class="toggle-btn income">INCOME</button>
-        </div>
-
-        <!-- Vertical grid categories selection -->
-        <div class="card" style="display: flex; flex-direction: column; gap: 8px;">
-          <label style="font-size: 11px; font-weight: 700; color: var(--color-subtext); text-transform: uppercase;">Category</label>
-          <div id="home-category-grid" class="category-grid">
-            <!-- Dynamic chips -->
+        <!-- Horizontal flex layout for sidebar and main content -->
+        <div style="display: flex; gap: 12px; width: 100%;">
+          
+          <!-- Bucket Sidebar -->
+          <div class="bucket-sidebar">
+            <button id="bucket-btn-needs" class="bucket-btn active needs" aria-label="Needs Bucket" data-bucket="needs">
+              <span class="bucket-icon">🏠</span>
+              <span class="bucket-label">Needs</span>
+            </button>
+            <button id="bucket-btn-wants" class="bucket-btn wants" aria-label="Wants Bucket" data-bucket="wants">
+              <span class="bucket-icon">🎮</span>
+              <span class="bucket-label">Wants</span>
+            </button>
+            <button id="bucket-btn-savings" class="bucket-btn savings" aria-label="Savings Bucket" data-bucket="savings">
+              <span class="bucket-icon">🏦</span>
+              <span class="bucket-label">Savings</span>
+            </button>
+            <button id="bucket-btn-income" class="bucket-btn income" aria-label="Income Bucket" data-bucket="income">
+              <span class="bucket-icon">💼</span>
+              <span class="bucket-label">Income</span>
+            </button>
           </div>
-        </div>
 
-        <!-- Amount & Note displays -->
-        <div class="card" style="display: flex; flex-direction: column; gap: 12px;">
-          <div class="amount-display" aria-labelledby="amount-display-label">
-            <span id="amount-display-label">AMOUNT</span>
-            <!-- Dynamic ARIA status announcement (Accessibility Expert recommendation) -->
-            <div id="home-amount-display" class="amount-value" role="status" aria-live="polite" aria-atomic="true">₹0</div>
+          <!-- Main Home content panel -->
+          <div style="flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0;">
+            <!-- Tagline -->
+            <div style="font-size: 11px; font-style: italic; color: var(--color-subtext); margin-top: -6px;">control your finance, control your future</div>
+
+            <!-- Vertical grid categories selection -->
+            <div class="card" style="display: flex; flex-direction: column; gap: 8px;">
+              <label style="font-size: 11px; font-weight: 700; color: var(--color-subtext); text-transform: uppercase;">Subcategory</label>
+              <div id="home-category-grid" class="category-grid">
+                <!-- Dynamic chips -->
+              </div>
+            </div>
+
+            <!-- Amount & Note displays -->
+            <div class="card" style="display: flex; flex-direction: column; gap: 12px;">
+              <div class="amount-display" aria-labelledby="amount-display-label">
+                <span id="amount-display-label">AMOUNT</span>
+                <!-- Dynamic ARIA status announcement (Accessibility Expert recommendation) -->
+                <div id="home-amount-display" class="amount-value" role="status" aria-live="polite" aria-atomic="true">₹0</div>
+              </div>
+              
+              <div class="note-input-container">
+                <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                <input id="home-note-input" class="note-input" type="text" placeholder="Note (optional)" enterkeyhint="done" aria-label="Transaction note">
+              </div>
+            </div>
+
+            <!-- Customized Numpad with ARIA group n key roles -->
+            <div class="numpad-grid" role="group" aria-label="Custom Numeric Keyboard">
+              <button class="numpad-btn" data-val="1" aria-label="1">1</button>
+              <button class="numpad-btn" data-val="2" aria-label="2">2</button>
+              <button class="numpad-btn" data-val="3" aria-label="3">3</button>
+              <button class="numpad-btn" data-val="4" aria-label="4">4</button>
+              <button class="numpad-btn" data-val="5" aria-label="5">5</button>
+              <button class="numpad-btn" data-val="6" aria-label="6">6</button>
+              <button class="numpad-btn" data-val="7" aria-label="7">7</button>
+              <button class="numpad-btn" data-val="8" aria-label="8">8</button>
+              <button class="numpad-btn" data-val="9" aria-label="9">9</button>
+              <button class="numpad-btn action" data-val="C" aria-label="Clear Amount">C</button>
+              <button class="numpad-btn" data-val="0" aria-label="0">0</button>
+              <button class="numpad-btn action" data-val="⌫" aria-label="Backspace">⌫</button>
+            </div>
+
+            <button id="btn-home-add" class="btn-add">ADD TRANSACTION</button>
           </div>
           
-          <div class="note-input-container">
-            <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
-            <input id="home-note-input" class="note-input" type="text" placeholder="Note (optional)" enterkeyhint="done" aria-label="Transaction note">
-          </div>
         </div>
-
-        <!-- Customized Numpad with ARIA group n key roles -->
-        <div class="numpad-grid" role="group" aria-label="Custom Numeric Keyboard">
-          <button class="numpad-btn" data-val="1" aria-label="1">1</button>
-          <button class="numpad-btn" data-val="2" aria-label="2">2</button>
-          <button class="numpad-btn" data-val="3" aria-label="3">3</button>
-          <button class="numpad-btn" data-val="4" aria-label="4">4</button>
-          <button class="numpad-btn" data-val="5" aria-label="5">5</button>
-          <button class="numpad-btn" data-val="6" aria-label="6">6</button>
-          <button class="numpad-btn" data-val="7" aria-label="7">7</button>
-          <button class="numpad-btn" data-val="8" aria-label="8">8</button>
-          <button class="numpad-btn" data-val="9" aria-label="9">9</button>
-          <button class="numpad-btn action" data-val="C" aria-label="Clear Amount">C</button>
-          <button class="numpad-btn" data-val="0" aria-label="0">0</button>
-          <button class="numpad-btn action" data-val="⌫" aria-label="Backspace">⌫</button>
-        </div>
-
-        <button id="btn-home-add" class="btn-add">ADD TRANSACTION</button>
       </div>
 
       <!-- 📋 HISTORY PANEL -->
@@ -1111,6 +1358,10 @@
           </div>
         </div>
 
+        <div id="reports-budget-health-container">
+          <!-- Dynamic budget health dashboard -->
+        </div>
+
         <!-- Pie chart -->
         <div class="card">
           <div class="chart-title">Expense Breakdown</div>
@@ -1134,39 +1385,39 @@
           <h1>Settings &amp; Tools</h1>
         </div>
 
-        <!-- Category Facility -->
+        <!-- Monthly Take-Home Income Section -->
         <div class="settings-section">
-          <div class="settings-title">Category Management</div>
+          <div class="settings-title">Monthly Take-Home Income</div>
+          <div class="card" style="display: flex; flex-direction: column; gap: 10px; padding: 14px;">
+            <div style="display: flex; align-items: center; background: var(--bg-app); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 8px 12px; height: 48px;">
+              <span style="font-family: var(--font-mono); font-weight: 700; font-size: 16px; color: var(--color-subtext); margin-right: 6px;">₹</span>
+              <input id="settings-income-input" aria-label="Monthly take-home income" class="note-input form-input-mono" style="font-size: 16px; font-weight: 700;" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="Enter Income">
+            </div>
+            <div id="settings-income-targets-preview" style="font-size: 11px; color: var(--color-subtext); text-align: center; font-weight: 600; line-height: 1.4;">
+              Needs: ₹0 · Wants: ₹0 · Savings: ₹0
+            </div>
+          </div>
+        </div>
+
+        <!-- Subcategory Management Section -->
+        <div class="settings-section">
+          <div class="settings-title">Subcategory Management</div>
           
-          <div class="toggle-group" style="padding: 2px; border-radius: var(--radius-sm);">
-            <button id="settings-toggle-expense" class="toggle-btn active expense" style="padding: 6px;">EXPENSE</button>
-            <button id="settings-toggle-income" class="toggle-btn income" style="padding: 6px;">INCOME</button>
+          <!-- 4 Bucket Tabs in Settings -->
+          <div style="display: flex; gap: 4px; background: var(--bg-app); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 3px;">
+            <button id="settings-tab-needs" class="toggle-btn active" style="font-size: 11px; height: 36px; padding: 0 4px;" data-bucket="needs">NEEDS</button>
+            <button id="settings-tab-wants" class="toggle-btn" style="font-size: 11px; height: 36px; padding: 0 4px;" data-bucket="wants">WANTS</button>
+            <button id="settings-tab-savings" class="toggle-btn" style="font-size: 11px; height: 36px; padding: 0 4px;" data-bucket="savings">SAVINGS</button>
+            <button id="settings-tab-income" class="toggle-btn" style="font-size: 11px; height: 36px; padding: 0 4px;" data-bucket="income">INCOME</button>
           </div>
 
           <div class="manager-row">
-            <input id="settings-new-cat-input" aria-label="New category name" class="manager-input" type="text" placeholder="New category name">
+            <input id="settings-new-cat-input" aria-label="New subcategory name" class="manager-input" type="text" placeholder="New subcategory name">
             <button id="btn-settings-add-cat" class="manager-btn">ADD</button>
           </div>
 
           <div id="settings-categories-list" class="manager-list">
-            <!-- Dynamic categories list -->
-          </div>
-        </div>
-
-        <!-- Budget Setter -->
-        <div class="settings-section">
-          <div class="settings-title">Monthly Budget Limits</div>
-          
-          <div class="manager-row">
-            <select id="settings-budget-select" aria-label="Select category for budget limit" class="manager-input">
-              <!-- Expense categories dynamically -->
-            </select>
-            <input id="settings-budget-input" aria-label="Monthly budget limit" class="manager-input form-input-mono" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="Limit ₹">
-            <button id="btn-settings-set-budget" class="manager-btn">SET</button>
-          </div>
-
-          <div id="settings-budgets-list" class="manager-list">
-            <!-- Budgets progress list -->
+            <!-- Dynamic subcategories list -->
           </div>
         </div>
 
@@ -1246,6 +1497,17 @@
     <div class="drawer-form">
       <input type="hidden" id="edit-tx-id">
       
+      <div class="form-group" style="flex-direction: row; gap: 12px; margin-bottom: 4px;">
+        <div style="flex: 1;">
+          <label style="font-size: 11px; font-weight: 700; color: var(--color-subtext); text-transform: uppercase;">Bucket</label>
+          <div id="edit-tx-bucket" style="font-weight: bold; text-transform: uppercase; font-size: 14px; margin-top: 4px; color: var(--accent);">needs</div>
+        </div>
+        <div style="flex: 1;">
+          <label style="font-size: 11px; font-weight: 700; color: var(--color-subtext); text-transform: uppercase;">Subcategory</label>
+          <div id="edit-tx-subcategory" style="font-weight: bold; font-size: 14px; margin-top: 4px;">Food</div>
+        </div>
+      </div>
+
       <div class="form-group">
         <label for="edit-tx-amount">Amount (₹)</label>
         <input id="edit-tx-amount" class="form-input form-input-mono" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="₹0">
