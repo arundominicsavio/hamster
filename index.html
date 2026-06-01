@@ -46,12 +46,12 @@
 
       --color-income: #135d38;
       --color-needs: #1b40d3;
-      --color-wants: #c27806;
+      --color-wants: #8f5600;
       --color-savings: #7c3aed;
       
       --color-income-light: rgba(19, 93, 56, 0.08);
       --color-needs-light: rgba(27, 64, 211, 0.08);
-      --color-wants-light: rgba(194, 120, 6, 0.08);
+      --color-wants-light: rgba(143, 86, 0, 0.08);
       --color-savings-light: rgba(124, 58, 237, 0.08);
       
       --font-sans: 'DM Sans', sans-serif;
@@ -74,6 +74,7 @@
       width: 100vw;
       height: 100vh;
       height: -webkit-fill-available;
+      height: 100dvh;
       overflow: hidden;
       background-color: var(--bg-app);
       font-family: var(--font-sans);
@@ -927,6 +928,9 @@
       z-index: 2001;
       box-shadow: 0 -4px 20px rgba(0,0,0,0.1);
       transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+      max-height: 90vh;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
     }
 
     .drawer.active {
@@ -1068,6 +1072,34 @@
 
     /* 📱 320px mobile-specific visual reflows */
     @media (max-width: 360px) {
+      .home-layout-container {
+        flex-direction: column !important;
+        gap: 8px !important;
+      }
+      .bucket-sidebar {
+        flex-direction: row !important;
+        width: 100% !important;
+        height: auto !important;
+        border-right: none !important;
+        border-bottom: 1px solid var(--color-border) !important;
+        padding-right: 0 !important;
+        padding-bottom: 8px !important;
+        justify-content: space-between !important;
+        gap: 6px !important;
+      }
+      .bucket-btn {
+        flex: 1 !important;
+        height: 48px !important;
+        flex-direction: row !important;
+        gap: 4px !important;
+        width: auto !important;
+      }
+      .bucket-btn .bucket-icon {
+        font-size: 15px !important;
+      }
+      .bucket-btn .bucket-label {
+        font-size: 8px !important;
+      }
       .summary-grid {
         grid-template-columns: 1fr;
         gap: 8px;
@@ -1150,7 +1182,8 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      padding: 14px 16px;
+      padding: 16px 16px;
+      min-height: 48px;
       cursor: pointer;
       user-select: none;
       -webkit-user-select: none;
@@ -1230,14 +1263,14 @@
     <div class="view-content">
       
       <!-- 🏠 HOME PANEL -->
-      <div id="panel-home" class="view-panel active">
+      <div id="panel-home" class="view-panel active" role="tabpanel" aria-labelledby="tab-home">
         <div class="header">
           <h1>🐹 hamster</h1>
           <div id="home-balance" class="header-balance">₹0</div>
         </div>
 
         <!-- Horizontal flex layout for sidebar and main content -->
-        <div style="display: flex; gap: 12px; width: 100%;">
+        <div class="home-layout-container" style="display: flex; gap: 12px; width: 100%;">
           
           <!-- Bucket Sidebar -->
           <div class="bucket-sidebar">
@@ -1309,7 +1342,7 @@
       </div>
 
       <!-- 📋 HISTORY PANEL -->
-      <div id="panel-history" class="view-panel">
+      <div id="panel-history" class="view-panel" role="tabpanel" aria-labelledby="tab-history">
         <div class="header">
           <h1>Logs History</h1>
         </div>
@@ -1326,7 +1359,7 @@
       </div>
 
       <!-- 📊 REPORTS PANEL -->
-      <div id="panel-reports" class="view-panel">
+      <div id="panel-reports" class="view-panel" role="tabpanel" aria-labelledby="tab-reports">
         <div class="header">
           <h1>Reports &amp; Analysis</h1>
         </div>
@@ -1380,7 +1413,7 @@
       </div>
 
       <!-- ⚙️ SETTINGS PANEL -->
-      <div id="panel-settings" class="view-panel">
+      <div id="panel-settings" class="view-panel" role="tabpanel" aria-labelledby="tab-settings">
         <div class="header">
           <h1>Settings &amp; Tools</h1>
         </div>
@@ -1405,10 +1438,10 @@
           
           <!-- 4 Bucket Tabs in Settings -->
           <div style="display: flex; gap: 4px; background: var(--bg-app); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 3px;">
-            <button id="settings-tab-needs" class="toggle-btn active" style="font-size: 11px; height: 36px; padding: 0 4px;" data-bucket="needs">NEEDS</button>
-            <button id="settings-tab-wants" class="toggle-btn" style="font-size: 11px; height: 36px; padding: 0 4px;" data-bucket="wants">WANTS</button>
-            <button id="settings-tab-savings" class="toggle-btn" style="font-size: 11px; height: 36px; padding: 0 4px;" data-bucket="savings">SAVINGS</button>
-            <button id="settings-tab-income" class="toggle-btn" style="font-size: 11px; height: 36px; padding: 0 4px;" data-bucket="income">INCOME</button>
+            <button id="settings-tab-needs" class="toggle-btn active" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="needs">NEEDS</button>
+            <button id="settings-tab-wants" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="wants">WANTS</button>
+            <button id="settings-tab-savings" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="savings">SAVINGS</button>
+            <button id="settings-tab-income" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="income">INCOME</button>
           </div>
 
           <div class="manager-row">
@@ -1432,7 +1465,7 @@
           <div class="manager-row" style="flex-direction: column; gap: 8px;">
             <div style="display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 600;">
               <label for="settings-backup-prefix">Backup Prefix:</label>
-              <input id="settings-backup-prefix" class="manager-input" style="height: 32px; max-width: 180px; text-align: right;" type="text" value="hamster_backup">
+              <input id="settings-backup-prefix" class="manager-input" style="height: 48px; max-width: 180px; text-align: right;" type="text" value="hamster_backup">
             </div>
           </div>
 
@@ -1463,20 +1496,20 @@
     </div>
 
     <!-- Navigation bottom nav -->
-    <div class="bottom-nav">
-      <button class="nav-item active" data-tab="home">
+    <div class="bottom-nav" role="tablist" aria-label="Main Navigation">
+      <button id="tab-home" class="nav-item active" data-tab="home" role="tab" aria-selected="true" aria-controls="panel-home">
         <svg viewBox="0 0 24 24"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M9 22V12h6v10"/></svg>
         HOME
       </button>
-      <button class="nav-item" data-tab="history">
+      <button id="tab-history" class="nav-item" data-tab="history" role="tab" aria-selected="false" aria-controls="panel-history">
         <svg viewBox="0 0 24 24"><path d="M12 8v4l3 3m6-3a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg>
         HISTORY
       </button>
-      <button class="nav-item" data-tab="reports">
+      <button id="tab-reports" class="nav-item" data-tab="reports" role="tab" aria-selected="false" aria-controls="panel-reports">
         <svg viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
         REPORTS
       </button>
-      <button class="nav-item" data-tab="settings">
+      <button id="tab-settings" class="nav-item" data-tab="settings" role="tab" aria-selected="false" aria-controls="panel-settings">
         <svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
         SETTINGS
       </button>
@@ -1486,9 +1519,9 @@
 
   <!-- 📑 TRANSACTION EDIT MODAL DRAWER -->
   <div id="edit-drawer-overlay" class="drawer-overlay"></div>
-  <div id="edit-drawer" class="drawer">
+  <div id="edit-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="edit-drawer-title">
     <div class="drawer-header">
-      <div class="drawer-title">Edit Transaction</div>
+      <div id="edit-drawer-title" class="drawer-title">Edit Transaction</div>
       <button id="btn-drawer-close" class="drawer-close" aria-label="Close edit dialog">
         <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
       </button>

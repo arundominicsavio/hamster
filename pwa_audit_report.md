@@ -25,8 +25,8 @@ This audit scorecard details compliance with the **7 Elite PWA Vectors** for mob
 
 ### 🔒 1. Client-Side Security
 - **Findings**: Full compliance. A secure content security policy is enforced in the document head. User-generated notes are strictly escaped before DOM insertion.
-- [x] Strict Content Security Policy `<meta>` tag exists.
-- [x] Zero inline `<script>` tags present (using deferred script loader).
+- [x] Strict Content Security Policy `<meta>` tag exists in `<head>`.
+- [x] Zero inline `<script>` tags present (using deferred script loader `./app.js`).
 - [x] Dynamic sanitization using `escapeHTML()` on all dynamic list bindings.
 - [x] Native attributes are safe from double escaping.
 - [x] Sensitive user inputs are stored securely in IndexedDB, not plain `localStorage`.

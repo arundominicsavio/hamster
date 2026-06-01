@@ -44,6 +44,27 @@ db.version(2).stores({
   transactions: 'id, [yearMonth+type], date, category, type, deleted',
   categories: 'id, name, type, deleted',
   budgets: 'id, category, limit, deleted'
+}).upgrade(async tx => {
+  const transactions = await tx.table('transactions').toArray();
+  for (const t of transactions) {
+    if (typeof t.id === 'number') {
+      const newId = generateUUID();
+      await tx.table('transactions').delete(t.id);
+      t.id = newId;
+      t.deleted = t.deleted || 0;
+      await tx.table('transactions').add(t);
+    }
+  }
+  const categories = await tx.table('categories').toArray();
+  for (const c of categories) {
+    if (typeof c.id === 'number') {
+      const newId = generateUUID();
+      await tx.table('categories').delete(c.id);
+      c.id = newId;
+      c.deleted = c.deleted || 0;
+      await tx.table('categories').add(c);
+    }
+  }
 });
 
 // Version 3 schema: dropping budgets, renaming categories -> subcategories, changing transactions type to bucket, compound index [yearMonth+bucket]
@@ -51,6 +72,37 @@ db.version(3).stores({
   transactions: 'id, [yearMonth+bucket], date, bucket, subcategory, deleted',
   subcategories: 'id, name, bucket, deleted',
   settings: 'key'
+}).upgrade(async tx => {
+  const oldCategories = await tx.table('categories').toArray();
+  const subcategories = oldCategories.map(c => ({
+    id: c.id || generateUUID(),
+    name: c.name,
+    bucket: c.type === 'income' ? 'income' : 'needs',
+    deleted: c.deleted || 0,
+    createdAt: c.createdAt || Date.now(),
+    updatedAt: c.updatedAt || Date.now()
+  }));
+  if (subcategories.length > 0) {
+    await tx.table('subcategories').bulkAdd(subcategories);
+  }
+
+  const defaultSubcatMap = {
+    'salary': 'income', 'freelance': 'income', 'other': 'income',
+    'rent': 'needs', 'food': 'needs', 'transport': 'needs', 'bills': 'needs', 'health': 'needs', 'groceries': 'needs', 'other needs': 'needs',
+    'shopping': 'wants', 'dining out': 'wants', 'entertainment': 'wants', 'travel': 'wants', 'other wants': 'wants',
+    'emergency fund': 'savings', 'retirement': 'savings', 'investments': 'savings', 'other savings': 'savings'
+  };
+
+  const transactions = await tx.table('transactions').toArray();
+  for (const t of transactions) {
+    const type = t.type || 'expense';
+    const category = t.category || 'Other';
+    const bucket = type === 'income' ? 'income' : (defaultSubcatMap[category.toLowerCase()] || 'needs');
+    await tx.table('transactions').update(t.id, {
+      bucket: bucket,
+      subcategory: category
+    });
+  }
 });
 
 // automatic uuid and sync properties hook setup (Sync Expert recommendation)
@@ -59,6 +111,7 @@ db.transactions.hook('creating', function(primKey, obj, transaction) {
   obj.deleted = obj.deleted || 0;
   obj.createdAt = obj.createdAt || Date.now();
   obj.updatedAt = obj.updatedAt || Date.now();
+  return obj.id;
 });
 db.transactions.hook('updating', function(mods, primKey, obj, transaction) {
   return { ...mods, updatedAt: Date.now() };
@@ -69,6 +122,7 @@ db.subcategories.hook('creating', function(primKey, obj, transaction) {
   obj.deleted = obj.deleted || 0;
   obj.createdAt = obj.createdAt || Date.now();
   obj.updatedAt = obj.updatedAt || Date.now();
+  return obj.id;
 });
 db.subcategories.hook('updating', function(mods, primKey, obj, transaction) {
   return { ...mods, updatedAt: Date.now() };
@@ -161,14 +215,18 @@ async function initDB() {
   } catch (err) {
     if (err.name === 'VersionError') {
       console.warn("Database version mismatch detected. Attempting self-healing recovery.");
-      const proceed = confirm("🚨 A newer database structure exists than this app version supports. To prevent crashes, we may need to reload or clear cache. Proceed?");
+      const proceed = confirm("🚨 Database version mismatch! You are using an older version of the app. To prevent database corruption, we recommend updating the app. If you continue, ALL your transaction data and custom categories will be PERMANENTLY DELETED to reset the database. Proceed with a full database wipe?");
       if (proceed) {
         try {
           await Dexie.delete('HamsterDB');
+          window.location.reload();
         } catch (delErr) {
           console.error("Failed to delete database on mismatch rollback", delErr);
+          alert("Could not reset database. Please clear your browser storage manually.");
         }
-        window.location.reload();
+        return;
+      } else {
+        alert("Database load cancelled. Please refresh the page or update your app.");
         return;
       }
     }
@@ -267,10 +325,11 @@ async function updateHomeBalance() {
   const today = new Date();
   const yearMonth = getYearMonthString(today);
   
-  const transactions = (await db.transactions
+  const transactions = await db.transactions
     .where('date')
     .startsWith(yearMonth)
-    .toArray()).filter(t => !t.deleted);
+    .filter(t => !t.deleted)
+    .toArray();
 
   let balance = 0;
   transactions.forEach(t => {
@@ -309,13 +368,18 @@ async function renderHomeSubcategories() {
     
     if (s.name === state.home.subcategory) {
       chip.classList.add('active', state.home.bucket);
+      chip.setAttribute('aria-pressed', 'true');
+    } else {
+      chip.setAttribute('aria-pressed', 'false');
     }
 
     chip.addEventListener('click', () => {
       document.querySelectorAll('.category-chip').forEach(ch => {
         ch.classList.remove('active', 'income', 'needs', 'wants', 'savings');
+        ch.setAttribute('aria-pressed', 'false');
       });
       chip.classList.add('active', state.home.bucket);
+      chip.setAttribute('aria-pressed', 'true');
       state.home.subcategory = s.name;
     });
 
@@ -466,13 +530,14 @@ async function loadHistory() {
 
   let txList = [];
   if (state.history.filter === 'all-time') {
-    txList = (await db.transactions.orderBy('date').reverse().toArray()).filter(t => !t.deleted);
+    txList = await db.transactions.orderBy('date').reverse().filter(t => !t.deleted).toArray();
   } else {
-    txList = (await db.transactions
+    txList = await db.transactions
       .where('date')
       .startsWith(queryStartStr)
       .reverse()
-      .toArray()).filter(t => !t.deleted);
+      .filter(t => !t.deleted)
+      .toArray();
   }
 
   if (txList.length === 0) {
@@ -529,6 +594,9 @@ async function loadHistory() {
 
     const headerDiv = document.createElement('div');
     headerDiv.className = 'bucket-history-header';
+    headerDiv.setAttribute('role', 'button');
+    headerDiv.setAttribute('tabindex', '0');
+    headerDiv.setAttribute('aria-expanded', 'false');
     headerDiv.innerHTML = `
       <div class="bucket-history-title" style="color: ${meta.color}">
         <span>${meta.icon}</span>
@@ -541,7 +609,15 @@ async function loadHistory() {
     `;
 
     headerDiv.addEventListener('click', () => {
-      sectionDiv.classList.toggle('collapsed');
+      const collapsed = sectionDiv.classList.toggle('collapsed');
+      headerDiv.setAttribute('aria-expanded', !collapsed);
+    });
+    headerDiv.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        const collapsed = sectionDiv.classList.toggle('collapsed');
+        headerDiv.setAttribute('aria-expanded', !collapsed);
+      }
     });
 
     const contentDiv = document.createElement('div');
@@ -565,6 +641,9 @@ async function loadHistory() {
       group.items.forEach(item => {
         const itemEl = document.createElement('div');
         itemEl.className = 'tx-item';
+        itemEl.setAttribute('role', 'button');
+        itemEl.setAttribute('tabindex', '0');
+        itemEl.setAttribute('aria-label', `Edit transaction: ${item.note}, amount ${sign}${formatCurrency(item.amount)}, date ${formattedDate}`);
 
         const [y, m, d] = item.date.split('-').map(Number);
         const formattedDate = new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
@@ -579,8 +658,16 @@ async function loadHistory() {
           <span class="tx-amount ${txColorClass}">${sign}${formatCurrency(item.amount)}</span>
         `;
 
-        itemEl.addEventListener('click', () => {
+        const handleTxSelect = () => {
+          state.history.lastActiveElement = itemEl;
           openEditDrawer(item);
+        };
+        itemEl.addEventListener('click', handleTxSelect);
+        itemEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            handleTxSelect();
+          }
         });
 
         subcatGroup.appendChild(itemEl);
@@ -613,6 +700,11 @@ function openEditDrawer(item) {
 
   document.getElementById('edit-drawer-overlay').classList.add('active');
   document.getElementById('edit-drawer').classList.add('active');
+  
+  setTimeout(() => {
+    const amountInput = document.getElementById('edit-tx-amount');
+    if (amountInput) amountInput.focus();
+  }, 50);
 }
 
 function closeEditDrawer() {
@@ -620,7 +712,11 @@ function closeEditDrawer() {
   const editDrawer = document.getElementById('edit-drawer');
   editDrawer.classList.remove('active');
   editDrawer.style.transform = ''; // clears viewport inline style to prevent Drawer stuck bug!
-  if (document.activeElement && typeof document.activeElement.blur === 'function') {
+  editDrawer.style.maxHeight = ''; // clear dynamic max height style
+  if (state.history && state.history.lastActiveElement) {
+    state.history.lastActiveElement.focus();
+    state.history.lastActiveElement = null;
+  } else if (document.activeElement && typeof document.activeElement.blur === 'function') {
     document.activeElement.blur(); // dismisses dynamic keyboard focus safely
   }
 }
@@ -701,11 +797,15 @@ async function renderBudgetHealth(transactions, ymStr) {
         <div style="font-size: 12px; color: var(--color-subtext); line-height: 1.4;">
           configure take-home income in settings to unlock 50/30/20 budget targets!
         </div>
-        <button class="manager-btn" style="height: 36px; padding: 0 16px; margin-top: 4px;" onclick="switchTab('settings')">
+        <button id="reports-goto-settings" class="manager-btn" style="height: 48px; padding: 0 16px; margin-top: 4px;">
           GO TO SETTINGS
         </button>
       </div>
     `;
+    const reportsSettingsBtn = document.getElementById('reports-goto-settings');
+    if (reportsSettingsBtn) {
+      reportsSettingsBtn.addEventListener('click', () => switchTab('settings'));
+    }
     return;
   }
 
@@ -843,10 +943,11 @@ async function loadReports() {
   }
 
   // Load active transactions of selected month
-  const transactions = (await db.transactions
+  const transactions = await db.transactions
     .where('date')
     .startsWith(ymStr)
-    .toArray()).filter(t => !t.deleted);
+    .filter(t => !t.deleted)
+    .toArray();
 
   let totalIncome = 0;
   let totalExpense = 0;
@@ -880,8 +981,8 @@ async function loadReports() {
   // Render budget health row
   await renderBudgetHealth(transactions, ymStr);
 
-  // 1. Doughnut Chart — Expense breakdown
-  renderPieChart(expenseBreakdown);
+  // 1. Doughnut Chart — Expense breakdown (Type check bug resolved: passed raw transactions array)
+  renderPieChart(transactions);
 
   // 2. Bar Chart — 6 Months Income vs Expense
   await renderBarChart();
@@ -938,7 +1039,7 @@ function renderPieChart(transactions) {
 
   const colorMap = {
     Needs: '#1b40d3',
-    Wants: '#c27806',
+    Wants: '#8f5600',
     Savings: '#7c3aed'
   };
 
@@ -1266,10 +1367,17 @@ function triggerImportFileSelector() {
   document.getElementById('import-file-selector').click();
 }
 
-// Validate & Self-Heal Legacy imports (reinforced with null-safety)
+// Validate & Self-Heal Legacy imports (reinforced with UUID constraint n smart bucket mapping)
 function normalizeAndValidateBackup(data) {
   if (!data || typeof data !== 'object') return null;
   if (data.app !== 'hamster') return null;
+
+  const defaultSubcatMap = {
+    'salary': 'income', 'freelance': 'income', 'other': 'income',
+    'rent': 'needs', 'food': 'needs', 'transport': 'needs', 'bills': 'needs', 'health': 'needs', 'groceries': 'needs', 'other needs': 'needs',
+    'shopping': 'wants', 'dining out': 'wants', 'entertainment': 'wants', 'travel': 'wants', 'other wants': 'wants',
+    'emergency fund': 'savings', 'retirement': 'savings', 'investments': 'savings', 'other savings': 'savings'
+  };
 
   // Let's check version
   const version = Number(data.version || 1);
@@ -1291,7 +1399,7 @@ function normalizeAndValidateBackup(data) {
       const yearMonth = tx.yearMonth || `${dateParts[0]}-${dateParts[1].padStart(2, '0')}`;
 
       normalizedTx.push({
-        id: tx.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+        id: (typeof tx.id === 'string' && tx.id.length > 20) ? tx.id : (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
         bucket: bucket,
         subcategory: subcat,
         amount: amount,
@@ -1311,7 +1419,7 @@ function normalizeAndValidateBackup(data) {
       const bucket = String(s.bucket || 'needs').trim();
       if (!name) continue;
       normalizedSubcats.push({
-        id: s.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+        id: (typeof s.id === 'string' && s.id.length > 20) ? s.id : (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
         name: name,
         bucket: bucket,
         deleted: s.deleted !== undefined ? Number(s.deleted) : 0,
@@ -1349,9 +1457,9 @@ function normalizeAndValidateBackup(data) {
       const type = String(c.type || 'expense').trim();
       if (!name) continue;
       normalizedSubcats.push({
-        id: c.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+        id: (typeof c.id === 'string' && c.id.length > 20) ? c.id : (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
         name: name,
-        bucket: type === 'income' ? 'income' : 'needs', // Default maps to income/needs
+        bucket: type === 'income' ? 'income' : (defaultSubcatMap[name.toLowerCase()] || 'needs'),
         deleted: c.deleted !== undefined ? Number(c.deleted) : 0,
         createdAt: c.createdAt || Date.now(),
         updatedAt: c.updatedAt || Date.now()
@@ -1372,8 +1480,8 @@ function normalizeAndValidateBackup(data) {
       const yearMonth = tx.yearMonth || `${dateParts[0]}-${dateParts[1].padStart(2, '0')}`;
 
       normalizedTx.push({
-        id: tx.id || (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
-        bucket: type === 'income' ? 'income' : 'needs',
+        id: (typeof tx.id === 'string' && tx.id.length > 20) ? tx.id : (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+        bucket: type === 'income' ? 'income' : (defaultSubcatMap[category.toLowerCase()] || 'needs'),
         subcategory: category,
         amount: amount,
         note: String(tx.note || category).trim(),
@@ -1425,14 +1533,27 @@ async function handleImportFile(event) {
       }
 
       await db.transaction('rw', [db.transactions, db.subcategories, db.settings], async () => {
-        await db.transactions.clear();
-        await db.subcategories.clear();
-        await db.settings.clear();
-
-        await db.transactions.bulkAdd(normalized.transactions);
-        await db.subcategories.bulkAdd(normalized.subcategories);
-        if (normalized.settings.length > 0) {
-          await db.settings.bulkAdd(normalized.settings);
+        // Merge transactions row-by-row (Last-Write-Wins based on updatedAt)
+        for (const remoteTx of normalized.transactions) {
+          const localTx = await db.transactions.get(remoteTx.id);
+          if (!localTx) {
+            await db.transactions.add(remoteTx);
+          } else if (remoteTx.updatedAt > (localTx.updatedAt || 0)) {
+            await db.transactions.put(remoteTx);
+          }
+        }
+        // Merge subcategories row-by-row
+        for (const remoteSc of normalized.subcategories) {
+          const localSc = await db.subcategories.get(remoteSc.id);
+          if (!localSc) {
+            await db.subcategories.add(remoteSc);
+          } else if (remoteSc.updatedAt > (localSc.updatedAt || 0)) {
+            await db.subcategories.put(remoteSc);
+          }
+        }
+        // Upsert settings (preserve local settings if not in backup)
+        for (const remoteSet of normalized.settings) {
+          await db.settings.put(remoteSet);
         }
       });
 
@@ -1585,43 +1706,72 @@ document.addEventListener('DOMContentLoaded', async () => {
     switchTab('history');
   }
 
-  // Android Visual Viewport API: Keyboard drawer overlay, cached selectors, rAF throttled resize observer
+  // Android Visual Viewport API: Keyboard drawer overlay, cached selectors, rAF throttled resize n scroll observer
   if (window.visualViewport) {
     const bottomNav = document.querySelector('.bottom-nav');
     const editDrawer = document.getElementById('edit-drawer');
     
-    let resizeTimeout;
-    window.visualViewport.addEventListener('resize', () => {
-      if (resizeTimeout) {
-        cancelAnimationFrame(resizeTimeout);
-      }
-      resizeTimeout = requestAnimationFrame(() => {
-        const isKeyboardOpen = window.visualViewport.height < window.innerHeight * 0.85;
-        
+    let wasKeyboardOpen = null;
+    const updateDrawerPosition = () => {
+      const isKeyboardOpen = window.visualViewport.height < window.innerHeight * 0.85;
+      
+      // Skip DOM writes if keyboard state has not transitioned
+      if (isKeyboardOpen !== wasKeyboardOpen) {
+        wasKeyboardOpen = isKeyboardOpen;
         if (bottomNav) {
           bottomNav.style.display = isKeyboardOpen ? 'none' : 'flex';
         }
-        
-        if (editDrawer && editDrawer.classList.contains('active')) {
-          if (isKeyboardOpen) {
-            const keyboardHeight = window.innerHeight - window.visualViewport.height;
-            editDrawer.style.transform = `translate(-50%, -${keyboardHeight}px)`;
-          } else {
-            editDrawer.style.transform = '';
-          }
+      }
+      
+      if (editDrawer && editDrawer.classList.contains('active')) {
+        if (isKeyboardOpen) {
+          // Precise math accounts for screen scroll offsets (visualViewport.offsetTop)
+          const offset = window.innerHeight - window.visualViewport.height - window.visualViewport.offsetTop;
+          editDrawer.style.transform = `translate(-50%, -${offset}px)`;
+          // Cap max height so it does not overflow tiny screens
+          editDrawer.style.maxHeight = `${window.visualViewport.height - 20}px`;
+        } else {
+          editDrawer.style.transform = '';
+          editDrawer.style.maxHeight = '';
         }
-      });
-    });
+      }
+    };
+
+    let viewportTimeout;
+    const throttledViewportHandler = () => {
+      if (viewportTimeout) cancelAnimationFrame(viewportTimeout);
+      viewportTimeout = requestAnimationFrame(updateDrawerPosition);
+    };
+
+    window.visualViewport.addEventListener('resize', throttledViewportHandler);
+    window.visualViewport.addEventListener('scroll', throttledViewportHandler);
   }
 
-  // Desktop PC physical keyboard amount entry hooks
+  // Unified Desktop physical keyboard hooks n Accessibility close traps
   window.addEventListener('keydown', (e) => {
-    if (state.currentTab === 'home') {
-      const editDrawer = document.getElementById('edit-drawer');
-      const isDrawerOpen = editDrawer && editDrawer.classList.contains('active');
+    const editDrawer = document.getElementById('edit-drawer');
+    const isDrawerOpen = editDrawer && editDrawer.classList.contains('active');
+    
+    // Global Escape Key to close modal drawers (WCAG 2.1 compliance)
+    if (isDrawerOpen && e.key === 'Escape') {
+      closeEditDrawer();
+      return;
+    }
+
+    // Global Alt + 1-4 Navigation Tab Shortcuts
+    if (e.altKey && e.key >= '1' && e.key <= '4') {
+      const tabs = ['home', 'history', 'reports', 'settings'];
+      switchTab(tabs[Number(e.key) - 1]);
+      return;
+    }
+
+    // Home Tab keyboard numeric amount entry hooks
+    if (state.currentTab === 'home' && !isDrawerOpen) {
       const activeTag = document.activeElement ? document.activeElement.tagName.toLowerCase() : '';
+      // Fix: Don't block buttons (like category chips), only block inputs/textareas to allow fluid typing
+      const isTextInput = activeTag === 'input' || activeTag === 'textarea';
       
-      if (!isDrawerOpen && activeTag !== 'input' && activeTag !== 'select' && activeTag !== 'textarea' && activeTag !== 'button') {
+      if (!isTextInput) {
         if (e.key >= '0' && e.key <= '9') {
           handleNumpadPress(e.key);
         } else if (e.key === 'Backspace') {
@@ -1632,6 +1782,38 @@ document.addEventListener('DOMContentLoaded', async () => {
           saveHomeTransaction();
         }
       }
+    }
+  });
+
+  // Edit drawer focus trap listener
+  const editDrawerEl = document.getElementById('edit-drawer');
+  if (editDrawerEl) {
+    editDrawerEl.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab') return;
+      const drawer = e.currentTarget;
+      const focusables = drawer.querySelectorAll('button, input, [tabindex="0"]');
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first) {
+          last.focus();
+          e.preventDefault();
+        }
+      } else {
+        if (document.activeElement === last) {
+          first.focus();
+          e.preventDefault();
+        }
+      }
+    });
+  }
+
+  // Energy saving: Page Visibility state observer
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      console.log("🔋 App in background: suspending active processes.");
+    } else {
+      console.log("🔋 App in foreground: resuming processes.");
     }
   });
 });

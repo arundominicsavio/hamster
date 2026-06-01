@@ -67,7 +67,7 @@ self.addEventListener("fetch", (event) => {
     const cacheKey = (event.request.mode === "navigate" || url.pathname === "/") ? "./index.html" : event.request;
     
     event.respondWith(
-      caches.match(cacheKey).then((cachedResponse) => {
+      caches.match(cacheKey, { ignoreSearch: true }).then((cachedResponse) => {
         if (cachedResponse) {
           return cachedResponse;
         }
@@ -82,7 +82,7 @@ self.addEventListener("fetch", (event) => {
         }).catch(() => {
           // Nav fallback
           if (event.request.mode === "navigate") {
-            return caches.match("./index.html");
+            return caches.match("./index.html", { ignoreSearch: true });
           }
         });
       })
@@ -99,7 +99,7 @@ self.addEventListener("fetch", (event) => {
 
   if (isCDN) {
     event.respondWith(
-      caches.match(event.request).then((cachedResponse) => {
+      caches.match(event.request, { ignoreSearch: true }).then((cachedResponse) => {
         if (cachedResponse) {
           return cachedResponse;
         }
@@ -121,14 +121,23 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     caches.open(CACHE_NAME).then((cache) => {
       return cache.match(event.request).then((cachedResponse) => {
-        const fetchPromise = fetch(event.request).then((networkResponse) => {
+        if (cachedResponse) {
+          // Only wake up the mobile radio for background update if online
+          if (self.navigator && self.navigator.onLine) {
+            fetch(event.request).then((networkResponse) => {
+              if (networkResponse && networkResponse.status === 200) {
+                cache.put(event.request, networkResponse.clone());
+              }
+            }).catch(() => {});
+          }
+          return cachedResponse;
+        }
+        return fetch(event.request).then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             cache.put(event.request, networkResponse.clone());
           }
           return networkResponse;
         }).catch(() => {});
-
-        return cachedResponse || fetchPromise;
       });
     })
   );
