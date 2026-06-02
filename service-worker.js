@@ -1,4 +1,4 @@
-const CACHE_NAME = "hamster-cache-v3";
+const CACHE_NAME = "hamster-cache-v5";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
@@ -12,7 +12,7 @@ const STATIC_ASSETS = [
 
 const CDN_ASSETS = [
   "https://unpkg.com/dexie@4.0.1/dist/dexie.js",
-  "https://cdn.jsdelivr.net/npm/chart.js",
+  "https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.js",
   "https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap"
 ];
 
@@ -51,21 +51,19 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
   // 1. Bypass Caching for Sync API calls n Google APIs (Sync Expert recommendation)
-  const isApiCall = url.pathname.includes("/api/") || 
-                    url.hostname.includes("sheets.googleapis.com") ||
-                    (url.hostname.includes("googleapis.com") && !url.hostname.includes("fonts.googleapis.com"));
-  
-  if (isApiCall) return; // Fetch directly from live network!
+  const isSyncOrGoogleApi = url.pathname.includes("/api/") || 
+                            url.hostname.includes("googleapis.com") && !url.hostname.includes("fonts");
+  if (isSyncOrGoogleApi) return;
 
-  // 2. Cache-First for Local Static Assets (Battery n cellular optimization)
+  // 2. Local Static Asset caching (Cache-First strategy)
+  const cleanPath = url.pathname.endsWith("/") ? url.pathname : url.pathname + "/";
   const isLocalAsset = STATIC_ASSETS.some(asset => {
     const assetUrl = new URL(asset, self.location.href);
-    return url.pathname === assetUrl.pathname;
-  }) || url.pathname === "/" || event.request.mode === "navigate";
+    return assetUrl.pathname === url.pathname;
+  }) || url.pathname === "/" || url.pathname.endsWith("index.html");
 
   if (isLocalAsset) {
-    const cacheKey = (event.request.mode === "navigate" || url.pathname === "/") ? "./index.html" : event.request;
-    
+    const cacheKey = url.pathname.endsWith("index.html") || url.pathname === "/" ? "./index.html" : "." + url.pathname;
     event.respondWith(
       caches.match(cacheKey).then((cachedResponse) => {
         if (cachedResponse) {
@@ -74,17 +72,12 @@ self.addEventListener("fetch", (event) => {
         return fetch(event.request).then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             return caches.open(CACHE_NAME).then((cache) => {
-              cache.put(cacheKey, networkResponse.clone());
+              cache.put(event.request, networkResponse.clone());
               return networkResponse;
             });
           }
           return networkResponse;
-        }).catch(() => {
-          // Nav fallback
-          if (event.request.mode === "navigate") {
-            return caches.match("./index.html");
-          }
-        });
+        }).catch(() => {});
       })
     );
     return;
@@ -121,14 +114,26 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     caches.open(CACHE_NAME).then((cache) => {
       return cache.match(event.request).then((cachedResponse) => {
-        const fetchPromise = fetch(event.request).then((networkResponse) => {
+        if (cachedResponse) {
+          // Only wake up the mobile radio for background update if online
+          if (self.navigator && self.navigator.onLine) {
+            const revalidatePromise = fetch(event.request).then((networkResponse) => {
+              if (networkResponse && networkResponse.status === 200) {
+                return caches.open(CACHE_NAME).then((cache) => {
+                  return cache.put(event.request, networkResponse.clone());
+                });
+              }
+            }).catch(() => {});
+            event.waitUntil(revalidatePromise);
+          }
+          return cachedResponse;
+        }
+        return fetch(event.request).then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             cache.put(event.request, networkResponse.clone());
           }
           return networkResponse;
         }).catch(() => {});
-
-        return cachedResponse || fetchPromise;
       });
     })
   );
