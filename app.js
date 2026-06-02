@@ -7,12 +7,14 @@
 // ----------------------------------------------------
 function escapeHTML(str) {
   if (!str) return '';
-  return String(str).replace(/[&<>'"]/g, tag => ({
+  return String(str).replace(/[&<>'"`\/]/g, tag => ({
     '&': '&amp;',
     '<': '&lt;',
     '>': '&gt;',
     "'": '&#39;',
-    '"': '&quot;'
+    '"': '&quot;',
+    '`': '&#x60;',
+    '/': '&#x2F;'
   }[tag] || tag));
 }
 
@@ -65,6 +67,16 @@ db.version(2).stores({
       await tx.table('categories').add(c);
     }
   }
+  const budgets = await tx.table('budgets').toArray();
+  for (const b of budgets) {
+    if (typeof b.id === 'number' || !b.id) {
+      const newId = generateUUID();
+      await tx.table('budgets').delete(b.category);
+      b.id = newId;
+      b.deleted = b.deleted || 0;
+      await tx.table('budgets').add(b);
+    }
+  }
 });
 
 // Version 3 schema: dropping budgets, renaming categories -> subcategories, changing transactions type to bucket, compound index [yearMonth+bucket]
@@ -100,7 +112,10 @@ db.version(3).stores({
     const bucket = type === 'income' ? 'income' : (defaultSubcatMap[category.toLowerCase()] || 'needs');
     await tx.table('transactions').update(t.id, {
       bucket: bucket,
-      subcategory: category
+      subcategory: category,
+      deleted: t.deleted || 0,
+      createdAt: t.createdAt || Date.now(),
+      updatedAt: t.updatedAt || Date.now()
     });
   }
 });
@@ -114,7 +129,7 @@ db.transactions.hook('creating', function(primKey, obj, transaction) {
   return obj.id;
 });
 db.transactions.hook('updating', function(mods, primKey, obj, transaction) {
-  return { ...mods, updatedAt: Date.now() };
+  return { updatedAt: Date.now(), ...mods };
 });
 
 db.subcategories.hook('creating', function(primKey, obj, transaction) {
@@ -125,7 +140,7 @@ db.subcategories.hook('creating', function(primKey, obj, transaction) {
   return obj.id;
 });
 db.subcategories.hook('updating', function(mods, primKey, obj, transaction) {
-  return { ...mods, updatedAt: Date.now() };
+  return { updatedAt: Date.now(), ...mods };
 });
 
 // uuid generator fallback for local testing in non-https/unsecured environments
@@ -212,6 +227,7 @@ async function initDB() {
     await db.open();
     await requestStoragePersistence();
     await seedDefaultSubcategories();
+    return true;
   } catch (err) {
     if (err.name === 'VersionError') {
       console.warn("Database version mismatch detected. Attempting self-healing recovery.");
@@ -224,13 +240,14 @@ async function initDB() {
           console.error("Failed to delete database on mismatch rollback", delErr);
           alert("Could not reset database. Please clear your browser storage manually.");
         }
-        return;
+        return false;
       } else {
         alert("Database load cancelled. Please refresh the page or update your app.");
-        return;
+        return false;
       }
     }
     handleStorageError(err, "DB Init");
+    return false;
   }
 }
 
@@ -274,6 +291,12 @@ const state = {
 // 3. Tab Switching Layout Control
 // ----------------------------------------------------
 function switchTab(tabId) {
+  // Dismiss edit drawer if open to prevent visual viewport stuck bugs
+  const editDrawer = document.getElementById('edit-drawer');
+  if (editDrawer && editDrawer.classList.contains('active')) {
+    closeEditDrawer();
+  }
+
   // Free Hidden active Chart.js observers when leaving Reports tab (Performance Expert recommendation)
   if (state.currentTab === 'reports' && tabId !== 'reports') {
     if (state.reports.pieChart) {
@@ -288,12 +311,14 @@ function switchTab(tabId) {
 
   state.currentTab = tabId;
   
-  // Update UI highlights
+  // Update UI highlights and ARIA states (Expert 3 recommendation)
   document.querySelectorAll('.nav-item').forEach(btn => {
     if (btn.dataset.tab === tabId) {
       btn.classList.add('active');
+      btn.setAttribute('aria-selected', 'true');
     } else {
       btn.classList.remove('active');
+      btn.setAttribute('aria-selected', 'false');
     }
   });
 
@@ -643,12 +668,13 @@ async function loadHistory() {
         itemEl.className = 'tx-item';
         itemEl.setAttribute('role', 'button');
         itemEl.setAttribute('tabindex', '0');
-        itemEl.setAttribute('aria-label', `Edit transaction: ${item.note}, amount ${sign}${formatCurrency(item.amount)}, date ${formattedDate}`);
 
         const [y, m, d] = item.date.split('-').map(Number);
         const formattedDate = new Date(y, m - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
         const sign = item.bucket === 'income' ? '+' : '-';
         const txColorClass = item.bucket === 'income' ? 'income' : 'expense';
+
+        itemEl.setAttribute('aria-label', `Edit transaction: ${item.note}, amount ${sign}${formatCurrency(item.amount)}, date ${formattedDate}`);
 
         itemEl.innerHTML = `
           <div class="tx-details">
@@ -691,6 +717,11 @@ function openEditDrawer(item) {
   document.getElementById('edit-tx-note').value = item.note;
   document.getElementById('edit-tx-date').value = item.date;
 
+  // Set max attribute to today's date to block future selection in native picker
+  const today = new Date();
+  const localDateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  document.getElementById('edit-tx-date').max = localDateStr;
+
   // Set read-only labels
   const meta = BUCKET_METADATA[item.bucket || 'needs'];
   const bucketEl = document.getElementById('edit-tx-bucket');
@@ -700,6 +731,7 @@ function openEditDrawer(item) {
 
   document.getElementById('edit-drawer-overlay').classList.add('active');
   document.getElementById('edit-drawer').classList.add('active');
+  document.body.style.overflow = 'hidden'; // Prevents background scroll shifting
   
   setTimeout(() => {
     const amountInput = document.getElementById('edit-tx-amount');
@@ -713,6 +745,7 @@ function closeEditDrawer() {
   editDrawer.classList.remove('active');
   editDrawer.style.transform = ''; // clears viewport inline style to prevent Drawer stuck bug!
   editDrawer.style.maxHeight = ''; // clear dynamic max height style
+  document.body.style.overflow = ''; // Unlocks background scroll
   if (state.history && state.history.lastActiveElement) {
     state.history.lastActiveElement.focus();
     state.history.lastActiveElement = null;
@@ -734,6 +767,14 @@ async function saveEditedTransaction() {
   
   if (!date) {
     alert('pls pick a date');
+    return;
+  }
+
+  // Prevent future dates
+  const today = new Date();
+  const localDateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  if (date > localDateStr) {
+    alert('cannot record transaction in the future');
     return;
   }
 
@@ -949,6 +990,9 @@ async function loadReports() {
     .filter(t => !t.deleted)
     .toArray();
 
+  // Guard against tab switch race while waiting for transactions
+  if (state.currentTab !== 'reports') return;
+
   let totalIncome = 0;
   let totalExpense = 0;
   
@@ -1131,6 +1175,9 @@ async function renderBarChart() {
 
   await Promise.all(queries);
 
+  // Guard against tab switch race during async queries
+  if (state.currentTab !== 'reports') return;
+
   // Verify that this is the latest click render.
   if (currentRenderId !== barChartRenderId) return;
 
@@ -1232,8 +1279,12 @@ async function saveMonthlyIncome() {
   const incomeInput = document.getElementById('settings-income-input');
   if (!incomeInput) return;
   const val = Number(incomeInput.value);
-  await saveSetting('monthlyIncome', val);
-  updateIncomeTargetsPreview(val);
+  try {
+    await saveSetting('monthlyIncome', val);
+    updateIncomeTargetsPreview(val);
+  } catch (err) {
+    handleStorageError(err, "Save Settings Income");
+  }
 }
 
 async function renderSettingsSubcategories() {
@@ -1542,13 +1593,29 @@ async function handleImportFile(event) {
             await db.transactions.put(remoteTx);
           }
         }
-        // Merge subcategories row-by-row
+        // Merge subcategories row-by-row (de-duplicates defaults smartly by name + bucket)
         for (const remoteSc of normalized.subcategories) {
-          const localSc = await db.subcategories.get(remoteSc.id);
-          if (!localSc) {
-            await db.subcategories.add(remoteSc);
-          } else if (remoteSc.updatedAt > (localSc.updatedAt || 0)) {
-            await db.subcategories.put(remoteSc);
+          const existingLocalByName = await db.subcategories
+            .where('name')
+            .equalsIgnoreCase(remoteSc.name)
+            .filter(s => s.bucket === remoteSc.bucket)
+            .first();
+
+          if (existingLocalByName) {
+            if (remoteSc.updatedAt > (existingLocalByName.updatedAt || 0)) {
+              await db.subcategories.update(existingLocalByName.id, {
+                deleted: remoteSc.deleted,
+                updatedAt: remoteSc.updatedAt,
+                createdAt: Math.min(existingLocalByName.createdAt, remoteSc.createdAt)
+              });
+            }
+          } else {
+            const localSc = await db.subcategories.get(remoteSc.id);
+            if (!localSc) {
+              await db.subcategories.add(remoteSc);
+            } else if (remoteSc.updatedAt > (localSc.updatedAt || 0)) {
+              await db.subcategories.put(remoteSc);
+            }
           }
         }
         // Upsert settings (preserve local settings if not in backup)
@@ -1596,8 +1663,24 @@ async function safetyPreWipeClear() {
 // 9. Startup & Listeners Setup
 // ----------------------------------------------------
 document.addEventListener('DOMContentLoaded', async () => {
-  await initDB();
-  switchTab('home');
+  const success = await initDB();
+  if (success) {
+    switchTab('home');
+  } else {
+    document.body.innerHTML = `
+      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; background: #faf9f6; color: #3c3836; font-family: system-ui, sans-serif; padding: 20px; text-align: center; box-sizing: border-box;">
+        <span style="font-size: 64px; margin-bottom: 20px;">🚨</span>
+        <h1 style="font-size: 24px; margin-bottom: 10px; font-weight: 800;">Hamster Startup Failed</h1>
+        <p style="font-size: 14px; color: #7c6f64; max-width: 400px; line-height: 1.6; margin-bottom: 24px;">
+          Database could not be initialized. This might be due to a version mismatch or restricted browser settings.
+        </p>
+        <button onclick="window.location.reload()" style="height: 48px; min-width: 160px; border: none; border-radius: 24px; background: #b16286; color: white; font-weight: 700; font-size: 14px; cursor: pointer; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);">
+          Retry Loading
+        </button>
+      </div>
+    `;
+    return;
+  }
 
   // Bind Tab Navigation Taps
   document.querySelectorAll('.bottom-nav button').forEach(btn => {
@@ -1616,9 +1699,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       btn.addEventListener('click', () => {
         state.home.bucket = b;
         bucketButtons.forEach(x => {
-          document.getElementById(`bucket-btn-${x}`).classList.remove('active');
+          const t = document.getElementById(`bucket-btn-${x}`);
+          t.classList.remove('active');
+          t.setAttribute('aria-selected', 'false');
         });
         btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
         renderHomeSubcategories();
       });
     }
@@ -1682,9 +1768,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       btn.addEventListener('click', () => {
         state.settings.bucket = b;
         settingsTabs.forEach(x => {
-          document.getElementById(`settings-tab-${x}`).classList.remove('active');
+          const t = document.getElementById(`settings-tab-${x}`);
+          t.classList.remove('active');
+          t.setAttribute('aria-selected', 'false');
         });
         btn.classList.add('active');
+        btn.setAttribute('aria-selected', 'true');
         renderSettingsSubcategories();
       });
     }
@@ -1779,7 +1868,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         } else if (e.key === 'Escape' || e.key === 'c' || e.key === 'C') {
           handleNumpadPress('C');
         } else if (e.key === 'Enter') {
-          saveHomeTransaction();
+          if (activeTag !== 'button') {
+            saveHomeTransaction();
+          }
         }
       }
     }
@@ -1791,7 +1882,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     editDrawerEl.addEventListener('keydown', (e) => {
       if (e.key !== 'Tab') return;
       const drawer = e.currentTarget;
-      const focusables = drawer.querySelectorAll('button, input, [tabindex="0"]');
+      const focusables = drawer.querySelectorAll('button, input:not([type="hidden"]), [tabindex="0"]');
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (e.shiftKey) {
@@ -1813,7 +1904,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (document.hidden) {
       console.log("🔋 App in background: suspending active processes.");
     } else {
-      console.log("🔋 App in foreground: resuming processes.");
+      console.log("🔋 App in foreground: resuming processes & syncing database views.");
+      // Synchronize database views when returning from background
+      switchTab(state.currentTab);
     }
   });
 });
@@ -1847,8 +1940,8 @@ function showInstallBanner() {
       </div>
     </div>
     <div style="display:flex;gap:8px;">
-      <button id="install-dismiss-btn" style="background:rgba(255,255,255,0.15);color:white;border:none;padding:8px 12px;border-radius:var(--radius-sm);font-family:var(--font-mono);font-weight:bold;font-size:11px;cursor:pointer;">NOT NOW</button>
-      <button id="install-btn" style="background:white;color:#1b40d3;border:none;padding:8px 14px;border-radius:var(--radius-sm);font-family:var(--font-mono);font-weight:bold;font-size:12px;cursor:pointer;">INSTALL</button>
+      <button id="install-dismiss-btn" style="background:rgba(255,255,255,0.15);color:white;border:none;height:48px;padding:0 16px;border-radius:var(--radius-sm);font-family:var(--font-mono);font-weight:bold;font-size:11px;cursor:pointer;">NOT NOW</button>
+      <button id="install-btn" style="background:white;color:#1b40d3;border:none;height:48px;padding:0 20px;border-radius:var(--radius-sm);font-family:var(--font-mono);font-weight:bold;font-size:12px;cursor:pointer;">INSTALL</button>
     </div>
   `;
   document.body.appendChild(banner);
@@ -1907,7 +2000,7 @@ function showUpdatePrompt() {
   banner.style = 'position:fixed;bottom:80px;left:16px;right:16px;background:#1b40d3;color:white;padding:12px;border-radius:var(--radius-md);display:flex;justify-content:space-between;align-items:center;z-index:9999;box-shadow:0 4px 16px rgba(27, 64, 211, 0.25);';
   banner.innerHTML = `
     <span style="font-family:var(--font-sans);font-size:13px;font-weight:600;">✨ New Hamster version ready!</span>
-    <button id="reload-btn" style="background:white;color:#1b40d3;border:none;padding:6px 12px;border-radius:var(--radius-sm);font-family:var(--font-mono);font-weight:bold;font-size:12px;cursor:pointer;">RELOAD</button>
+    <button id="reload-btn" style="background:white;color:#1b40d3;border:none;height:48px;padding:0 16px;border-radius:var(--radius-sm);font-family:var(--font-mono);font-weight:bold;font-size:12px;cursor:pointer;">RELOAD</button>
   `;
   document.body.appendChild(banner);
   

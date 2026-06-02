@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-visual">
   
   <!-- Content Security Policy (Expert 1 recommendation) -->
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com/dexie@4.0.1/dist/dexie.js https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.js; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob:; connect-src 'self';">
   
   <meta name="theme-color" content="#1b40d3">
   <meta name="mobile-web-app-capable" content="yes">
@@ -23,9 +23,9 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
   
   <!-- Dexie.js CDN -->
-  <script src="https://unpkg.com/dexie@4.0.1/dist/dexie.js"></script>
+  <script src="https://unpkg.com/dexie@4.0.1/dist/dexie.js" integrity="sha384-7TZAKLHpKikJU4Q3DM0HxBXFI81Z8yvYPrnMXZXBEKOsIN5VGfUOBmpLFVIlhr0P" crossorigin="anonymous"></script>
   <!-- Chart.js CDN -->
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.js" integrity="sha384-zuFoHkJ6+XzUchVtS39qBWxb+LvdA7aQ/ze8jYdufBf/A1jeuKGDBg4crfxvZAr8" crossorigin="anonymous"></script>
 
   <style>
     :root {
@@ -46,13 +46,13 @@
 
       --color-income: #135d38;
       --color-needs: #1b40d3;
-      --color-wants: #8f5600;
-      --color-savings: #7c3aed;
+      --color-wants: #854d0e;
+      --color-savings: #6d28d9;
       
       --color-income-light: rgba(19, 93, 56, 0.08);
       --color-needs-light: rgba(27, 64, 211, 0.08);
-      --color-wants-light: rgba(143, 86, 0, 0.08);
-      --color-savings-light: rgba(124, 58, 237, 0.08);
+      --color-wants-light: rgba(133, 77, 14, 0.08);
+      --color-savings-light: rgba(109, 40, 217, 0.08);
       
       --font-sans: 'DM Sans', sans-serif;
       --font-mono: 'IBM Plex Mono', monospace;
@@ -88,6 +88,13 @@
     *:focus-visible {
       outline: 3px solid var(--accent) !important;
       outline-offset: 2px !important;
+    }
+
+    .note-input:focus-visible,
+    .manager-input:focus-visible,
+    .form-input:focus-visible {
+      outline: 3px solid var(--accent) !important;
+      outline-offset: -2px !important;
     }
 
     /* PWA Layout shell */
@@ -252,6 +259,11 @@
     .toggle-btn.active.income {
       background-color: var(--green);
       color: white;
+    }
+
+    .toggle-btn.active {
+      background-color: var(--color-text) !important;
+      color: white !important;
     }
 
     /* Category wrapping Grid */
@@ -1117,6 +1129,9 @@
         font-size: 11px;
         padding: 2px 4px;
       }
+      .category-grid {
+        grid-template-columns: repeat(2, 1fr) !important;
+      }
       .manager-row {
         flex-direction: column;
         gap: 6px;
@@ -1273,20 +1288,20 @@
         <div class="home-layout-container" style="display: flex; gap: 12px; width: 100%;">
           
           <!-- Bucket Sidebar -->
-          <div class="bucket-sidebar">
-            <button id="bucket-btn-needs" class="bucket-btn active needs" aria-label="Needs Bucket" data-bucket="needs">
+          <div class="bucket-sidebar" role="tablist" aria-label="Budget Buckets">
+            <button id="bucket-btn-needs" class="bucket-btn active needs" aria-label="Needs Bucket" data-bucket="needs" role="tab" aria-selected="true">
               <span class="bucket-icon">🏠</span>
               <span class="bucket-label">Needs</span>
             </button>
-            <button id="bucket-btn-wants" class="bucket-btn wants" aria-label="Wants Bucket" data-bucket="wants">
+            <button id="bucket-btn-wants" class="bucket-btn wants" aria-label="Wants Bucket" data-bucket="wants" role="tab" aria-selected="false">
               <span class="bucket-icon">🎮</span>
               <span class="bucket-label">Wants</span>
             </button>
-            <button id="bucket-btn-savings" class="bucket-btn savings" aria-label="Savings Bucket" data-bucket="savings">
+            <button id="bucket-btn-savings" class="bucket-btn savings" aria-label="Savings Bucket" data-bucket="savings" role="tab" aria-selected="false">
               <span class="bucket-icon">🏦</span>
               <span class="bucket-label">Savings</span>
             </button>
-            <button id="bucket-btn-income" class="bucket-btn income" aria-label="Income Bucket" data-bucket="income">
+            <button id="bucket-btn-income" class="bucket-btn income" aria-label="Income Bucket" data-bucket="income" role="tab" aria-selected="false">
               <span class="bucket-icon">💼</span>
               <span class="bucket-label">Income</span>
             </button>
@@ -1437,11 +1452,11 @@
           <div class="settings-title">Subcategory Management</div>
           
           <!-- 4 Bucket Tabs in Settings -->
-          <div style="display: flex; gap: 4px; background: var(--bg-app); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 3px;">
-            <button id="settings-tab-needs" class="toggle-btn active" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="needs">NEEDS</button>
-            <button id="settings-tab-wants" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="wants">WANTS</button>
-            <button id="settings-tab-savings" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="savings">SAVINGS</button>
-            <button id="settings-tab-income" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="income">INCOME</button>
+          <div style="display: flex; gap: 4px; background: var(--bg-app); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 3px;" role="tablist" aria-label="Subcategory Bucket Tabs">
+            <button id="settings-tab-needs" class="toggle-btn active" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="needs" role="tab" aria-selected="true">NEEDS</button>
+            <button id="settings-tab-wants" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="wants" role="tab" aria-selected="false">WANTS</button>
+            <button id="settings-tab-savings" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="savings" role="tab" aria-selected="false">SAVINGS</button>
+            <button id="settings-tab-income" class="toggle-btn" style="font-size: 11px; height: 48px; padding: 0 4px;" data-bucket="income" role="tab" aria-selected="false">INCOME</button>
           </div>
 
           <div class="manager-row">
@@ -1473,14 +1488,14 @@
             <!-- Export JSON -->
             <button id="btn-export-data" class="btn-backup">
               <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/></svg>
-              Export JSON Backup
+              Export Backup
             </button>
             
             <!-- Import JSON hidden input -->
-            <input id="import-file-selector" type="file" accept=".json" style="display: none;" aria-label="Select backup JSON file to import">
+            <input id="import-file-selector" type="file" accept=".json" style="display: none;" aria-label="Select backup file to import">
             <button id="btn-import-data" class="btn-backup">
               <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg>
-              Import JSON Backup
+              Import Backup
             </button>
 
             <!-- Pre-Wipe safety clean -->
