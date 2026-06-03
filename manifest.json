@@ -1,7 +1,7 @@
 {
-  "name": "Hamster Expense Tracker",
+  "name": "Hamster Budget Manager",
   "short_name": "Hamster",
-  "description": "a hamster hoards. you track. lightweight, offline-first personal expense tracker.",
+  "description": "a hamster hoards. you budget. offline-first personal budget manager with borrow tracking and recurring expenses.",
   "start_url": "./index.html",
   "display": "standalone",
   "orientation": "portrait-primary",

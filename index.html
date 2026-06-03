@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>Hamster — Personal Expense Manager</title>
+  <title>Hamster — Budget Manager</title>
   
   <!-- Manifest & Favicon -->
   <link rel="manifest" href="./manifest.json">
@@ -29,39 +29,45 @@
 
   <style>
     :root {
-      --bg-app: #f2f0eb;
-      --bg-card: #ffffff;
+      /* Warm pastel light theme — soft off-whites, no plain white */
+      --bg-app: #f4f1ea;
+      --bg-card: #fbf9f4;
       --color-text: #2a2825;
-      
+
       /* WCAG AAA compliant colors for mobile outdoor readability (Expert 2 recommendation) */
-      --color-subtext: #46433e; 
-      --color-border: #e0dcd3;
-      
-      --accent: #1b40d3; 
-      --accent-light: rgba(27, 64, 211, 0.08);
-      --green: #135d38; 
-      --green-light: rgba(19, 93, 56, 0.08);
-      --red: #9e2315; 
-      --red-light: rgba(158, 35, 21, 0.08);
+      --color-subtext: #46433e;
+      --color-border: #e6e1d6;
+
+      --accent: #1b40d3;
+      --accent-light: rgba(27, 64, 211, 0.10);
+      --green: #135d38;
+      --green-light: rgba(19, 93, 56, 0.10);
+      --red: #9e2315;
+      --red-light: rgba(158, 35, 21, 0.10);
+      --amber: #9a6400; /* WCAG-AA contrast amber for text on light bg */
 
       --color-income: #135d38;
       --color-needs: #1b40d3;
       --color-wants: #854d0e;
       --color-savings: #6d28d9;
-      
-      --color-income-light: rgba(19, 93, 56, 0.08);
-      --color-needs-light: rgba(27, 64, 211, 0.08);
-      --color-wants-light: rgba(133, 77, 14, 0.08);
-      --color-savings-light: rgba(109, 40, 217, 0.08);
-      
+
+      --color-income-light: rgba(19, 93, 56, 0.12);
+      --color-needs-light: rgba(27, 64, 211, 0.12);
+      --color-wants-light: rgba(133, 77, 14, 0.12);
+      --color-savings-light: rgba(109, 40, 217, 0.12);
+      --color-borrow: #b45309;
+      --color-borrow-light: rgba(180, 83, 9, 0.12);
+      --color-recurring: #0e7490;
+      --color-recurring-light: rgba(14, 116, 144, 0.12);
+
       --font-sans: 'DM Sans', sans-serif;
-      --font-mono: 'IBM Plex Mono', monospace;
-      
+      --font-mono: 'DM Sans', sans-serif;
+
       --radius-sm: 8px;
       --radius-md: 12px;
       --radius-lg: 16px;
-      --shadow-sm: 0 2px 4px rgba(0,0,0,0.02);
-      --shadow-md: 0 4px 12px rgba(42,40,37,0.05);
+      --shadow-sm: 0 2px 4px rgba(42,40,37,0.03);
+      --shadow-md: 0 4px 12px rgba(42,40,37,0.06);
     }
 
     * {
@@ -341,6 +347,91 @@
       align-items: center;
       border-right: 1px solid var(--color-border);
       padding-right: 8px;
+      overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+    }
+
+    .subcat-hint {
+      font-size: 11px;
+      color: var(--red);
+      min-height: 14px;
+      margin-top: 2px;
+    }
+
+    select.form-input {
+      cursor: pointer;
+      background-color: var(--bg-card);
+      appearance: none;
+      -webkit-appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2346433e' stroke-width='2'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 12px center;
+      padding-right: 32px;
+    }
+
+    .borrow-item, .recurring-item {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      padding: 12px;
+      border: 1px solid var(--color-border);
+      border-radius: var(--radius-sm);
+      background: var(--bg-card);
+    }
+
+    .borrow-item-row, .recurring-item-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+
+    .borrow-amount {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--color-borrow);
+    }
+
+    .recurring-amount {
+      font-family: var(--font-mono);
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--color-recurring);
+    }
+
+    .btn-close-item {
+      border: none;
+      background: none;
+      cursor: pointer;
+      color: var(--color-subtext);
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 700;
+      min-height: 44px;
+      padding: 0 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--color-border);
+      transition: all 0.1s;
+    }
+
+    .btn-close-item:active {
+      background-color: var(--bg-app);
+    }
+
+    .section-screen-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 8px;
+      border-bottom: 1px solid var(--color-border);
+    }
+
+    .section-screen-title {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--color-subtext);
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
     }
 
     .bucket-btn {
@@ -399,6 +490,18 @@
       background-color: var(--color-income-light);
       border-color: var(--color-income);
       color: var(--color-income);
+    }
+
+    .bucket-btn.active.borrow {
+      background-color: var(--color-borrow-light);
+      border-color: var(--color-borrow);
+      color: var(--color-borrow);
+    }
+
+    .bucket-btn.active.recurring {
+      background-color: var(--color-recurring-light);
+      border-color: var(--color-recurring);
+      color: var(--color-recurring);
     }
 
     /* Amount display */
@@ -635,7 +738,7 @@
     }
 
     .budget-bar.green { background-color: var(--green); }
-    .budget-bar.yellow { background-color: #f39c12; }
+    .budget-bar.yellow { background-color: var(--amber); }
     .budget-bar.red { background-color: var(--red); }
 
     /* Reports Month Picker */
@@ -1281,7 +1384,7 @@
       <div id="panel-home" class="view-panel active" role="tabpanel" aria-labelledby="tab-home">
         <div class="header">
           <h1>🐹 hamster</h1>
-          <div id="home-balance" class="header-balance">₹0</div>
+          <div id="home-balance" class="header-balance" title="All-time balance: total income minus all expenses and open borrows" aria-label="All-time balance">₹0</div>
         </div>
 
         <!-- Horizontal flex layout for sidebar and main content -->
@@ -1305,10 +1408,18 @@
               <span class="bucket-icon">💼</span>
               <span class="bucket-label">Income</span>
             </button>
+            <button id="bucket-btn-borrow" class="bucket-btn borrow" aria-label="Borrow Tracker" data-bucket="borrow" role="tab" aria-selected="false">
+              <span class="bucket-icon">🤝</span>
+              <span class="bucket-label">Borrow</span>
+            </button>
+            <button id="bucket-btn-recurring" class="bucket-btn recurring" aria-label="Recurring Expenses" data-bucket="recurring" role="tab" aria-selected="false">
+              <span class="bucket-icon">🔁</span>
+              <span class="bucket-label">Recur</span>
+            </button>
           </div>
 
-          <!-- Main Home content panel -->
-          <div style="flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0;">
+          <!-- Main Home content panel: Entry (numpad) -->
+          <div id="home-entry-section" style="flex: 1; display: flex; flex-direction: column; gap: 12px; min-width: 0;">
             <!-- Tagline -->
             <div style="font-size: 11px; font-style: italic; color: var(--color-subtext); margin-top: -6px;">control your finance, control your future</div>
 
@@ -1318,6 +1429,7 @@
               <div id="home-category-grid" class="category-grid">
                 <!-- Dynamic chips -->
               </div>
+              <div id="subcat-hint" class="subcat-hint" aria-live="polite"></div>
             </div>
 
             <!-- Amount & Note displays -->
@@ -1327,7 +1439,7 @@
                 <!-- Dynamic ARIA status announcement (Accessibility Expert recommendation) -->
                 <div id="home-amount-display" class="amount-value" role="status" aria-live="polite" aria-atomic="true">₹0</div>
               </div>
-              
+
               <div class="note-input-container">
                 <svg viewBox="0 0 24 24"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
                 <input id="home-note-input" class="note-input" type="text" placeholder="Note (optional)" enterkeyhint="done" aria-label="Transaction note">
@@ -1351,6 +1463,28 @@
             </div>
 
             <button id="btn-home-add" class="btn-add">ADD TRANSACTION</button>
+          </div>
+
+          <!-- Borrow Screen -->
+          <div id="home-borrow-section" style="display: none; flex: 1; flex-direction: column; gap: 12px; min-width: 0; overflow-y: auto;">
+            <div class="section-screen-header">
+              <span class="section-screen-title">Active Borrows</span>
+              <button id="btn-borrow-add" class="manager-btn" style="min-height: 44px; font-size: 12px;">+ Add</button>
+            </div>
+            <div id="borrow-list" style="display: flex; flex-direction: column; gap: 8px;">
+              <!-- dynamic -->
+            </div>
+          </div>
+
+          <!-- Recurring Screen -->
+          <div id="home-recurring-section" style="display: none; flex: 1; flex-direction: column; gap: 12px; min-width: 0; overflow-y: auto;">
+            <div class="section-screen-header">
+              <span class="section-screen-title">Recurring</span>
+              <button id="btn-recurring-add" class="manager-btn" style="min-height: 44px; font-size: 12px;">+ Add</button>
+            </div>
+            <div id="recurring-list" style="display: flex; flex-direction: column; gap: 8px;">
+              <!-- dynamic -->
+            </div>
           </div>
           
         </div>
@@ -1376,7 +1510,21 @@
       <!-- 📊 REPORTS PANEL -->
       <div id="panel-reports" class="view-panel" role="tabpanel" aria-labelledby="tab-reports">
         <div class="header">
-          <h1>Reports &amp; Analysis</h1>
+          <h1>Budget</h1>
+        </div>
+
+        <!-- Monthly Budget Input -->
+        <div class="settings-section" style="margin-bottom: 0;">
+          <div class="settings-title">Monthly Budget</div>
+          <div class="card" style="display: flex; flex-direction: column; gap: 10px; padding: 14px;">
+            <div style="display: flex; align-items: center; background: var(--bg-app); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 8px 12px; height: 48px;">
+              <span style="font-family: var(--font-mono); font-weight: 700; font-size: 16px; color: var(--color-subtext); margin-right: 6px;">₹</span>
+              <input id="settings-income-input" aria-label="Monthly budget" class="note-input form-input-mono" style="font-size: 16px; font-weight: 700;" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="Enter Budget">
+            </div>
+            <div id="settings-income-targets-preview" style="font-size: 11px; color: var(--color-subtext); text-align: center; font-weight: 600; line-height: 1.4;">
+              Needs: ₹0 · Wants: ₹0 · Savings: ₹0
+            </div>
+          </div>
         </div>
 
         <!-- Month Navigation Switcher -->
@@ -1431,20 +1579,6 @@
       <div id="panel-settings" class="view-panel" role="tabpanel" aria-labelledby="tab-settings">
         <div class="header">
           <h1>Settings &amp; Tools</h1>
-        </div>
-
-        <!-- Monthly Take-Home Income Section -->
-        <div class="settings-section">
-          <div class="settings-title">Monthly Take-Home Income</div>
-          <div class="card" style="display: flex; flex-direction: column; gap: 10px; padding: 14px;">
-            <div style="display: flex; align-items: center; background: var(--bg-app); border: 1px solid var(--color-border); border-radius: var(--radius-md); padding: 8px 12px; height: 48px;">
-              <span style="font-family: var(--font-mono); font-weight: 700; font-size: 16px; color: var(--color-subtext); margin-right: 6px;">₹</span>
-              <input id="settings-income-input" aria-label="Monthly take-home income" class="note-input form-input-mono" style="font-size: 16px; font-weight: 700;" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="Enter Income">
-            </div>
-            <div id="settings-income-targets-preview" style="font-size: 11px; color: var(--color-subtext); text-align: center; font-weight: 600; line-height: 1.4;">
-              Needs: ₹0 · Wants: ₹0 · Savings: ₹0
-            </div>
-          </div>
         </div>
 
         <!-- Subcategory Management Section -->
@@ -1522,7 +1656,7 @@
       </button>
       <button id="tab-reports" class="nav-item" data-tab="reports" role="tab" aria-selected="false" aria-controls="panel-reports">
         <svg viewBox="0 0 24 24"><path d="M18 20V10M12 20V4M6 20v-6"/></svg>
-        REPORTS
+        BUDGET
       </button>
       <button id="tab-settings" class="nav-item" data-tab="settings" role="tab" aria-selected="false" aria-controls="panel-settings">
         <svg viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.1a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
@@ -1547,12 +1681,19 @@
       
       <div class="form-group" style="flex-direction: row; gap: 12px; margin-bottom: 4px;">
         <div style="flex: 1;">
-          <label style="font-size: 11px; font-weight: 700; color: var(--color-subtext); text-transform: uppercase;">Bucket</label>
-          <div id="edit-tx-bucket" style="font-weight: bold; text-transform: uppercase; font-size: 14px; margin-top: 4px; color: var(--accent);">needs</div>
+          <label for="edit-tx-bucket">Bucket</label>
+          <select id="edit-tx-bucket" class="form-input">
+            <option value="needs">Needs</option>
+            <option value="wants">Wants</option>
+            <option value="savings">Savings</option>
+            <option value="income">Income</option>
+          </select>
         </div>
         <div style="flex: 1;">
-          <label style="font-size: 11px; font-weight: 700; color: var(--color-subtext); text-transform: uppercase;">Subcategory</label>
-          <div id="edit-tx-subcategory" style="font-weight: bold; font-size: 14px; margin-top: 4px;">Food</div>
+          <label for="edit-tx-subcategory">Subcategory</label>
+          <select id="edit-tx-subcategory" class="form-input">
+            <!-- populated dynamically -->
+          </select>
         </div>
       </div>
 
@@ -1578,7 +1719,80 @@
     </div>
   </div>
 
+  <!-- Borrow Add Drawer -->
+  <div id="borrow-drawer-overlay" class="drawer-overlay"></div>
+  <div id="borrow-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="borrow-drawer-title">
+    <div class="drawer-header">
+      <div id="borrow-drawer-title" class="drawer-title">Add Borrow</div>
+      <button id="btn-borrow-drawer-close" class="drawer-close" aria-label="Close borrow dialog">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="drawer-form">
+      <div class="form-group">
+        <label for="borrow-amount">Amount (₹)</label>
+        <input id="borrow-amount" class="form-input form-input-mono" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="₹0">
+      </div>
+      <div class="form-group">
+        <label for="borrow-date">Date Borrowed</label>
+        <input id="borrow-date" class="form-input form-input-mono" type="date">
+      </div>
+      <div class="form-group">
+        <label for="borrow-note">Note (optional)</label>
+        <input id="borrow-note" class="form-input" type="text" placeholder="e.g. from Raj for rent">
+      </div>
+      <div class="drawer-actions">
+        <button id="btn-borrow-drawer-save" class="btn-drawer save">ADD BORROW</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Recurring Add/Edit Drawer -->
+  <div id="recurring-drawer-overlay" class="drawer-overlay"></div>
+  <div id="recurring-drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="recurring-drawer-title">
+    <div class="drawer-header">
+      <div id="recurring-drawer-title" class="drawer-title">Add Recurring</div>
+      <button id="btn-recurring-drawer-close" class="drawer-close" aria-label="Close recurring dialog">
+        <svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </div>
+    <div class="drawer-form">
+      <input type="hidden" id="recurring-edit-id">
+      <div class="form-group">
+        <label for="recurring-name">Name / Label</label>
+        <input id="recurring-name" class="form-input" type="text" placeholder="e.g. Rent, EMI, Netflix">
+      </div>
+      <div class="form-group">
+        <label for="recurring-amount">Amount (₹)</label>
+        <input id="recurring-amount" class="form-input form-input-mono" type="number" pattern="[0-9]*" inputmode="numeric" placeholder="₹0">
+      </div>
+      <div class="form-group" style="flex-direction: row; gap: 12px;">
+        <div style="flex: 1;">
+          <label for="recurring-bucket">Bucket</label>
+          <select id="recurring-bucket" class="form-input">
+            <option value="needs">Needs</option>
+            <option value="wants">Wants</option>
+            <option value="savings">Savings</option>
+          </select>
+        </div>
+        <div style="flex: 1;">
+          <label for="recurring-subcategory">Subcategory</label>
+          <select id="recurring-subcategory" class="form-input">
+            <!-- dynamic -->
+          </select>
+        </div>
+      </div>
+      <div class="form-group">
+        <label for="recurring-end-month">End Month</label>
+        <input id="recurring-end-month" class="form-input form-input-mono" type="month" placeholder="YYYY-MM">
+      </div>
+      <div class="drawer-actions">
+        <button id="btn-recurring-drawer-save" class="btn-drawer save">SAVE</button>
+      </div>
+    </div>
+  </div>
+
   <!-- JavaScript App Controller logic -->
-  <script src="./app.js" defer></script>
+  <script src="./app.js?v=300" defer></script>
 </body>
 </html>
