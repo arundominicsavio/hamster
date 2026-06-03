@@ -1,4 +1,9 @@
 // ----------------------------------------------------
+// Hamster PWA - v3.0 Sunshine - Budget Manager
+// ----------------------------------------------------
+const APP_VERSION = '3.0-sunshine';
+
+// ----------------------------------------------------
 // Hamster PWA - Core App Controller & Database Setup
 // ----------------------------------------------------
 
@@ -84,6 +89,15 @@ db.version(3).stores({
   transactions: 'id, [yearMonth+bucket], date, bucket, subcategory, deleted',
   subcategories: 'id, name, bucket, deleted',
   settings: 'key'
+})
+
+// Version 4 schema: adding borrows and recurring tables (Sunshine v3.0)
+db.version(4).stores({
+  transactions: 'id, [yearMonth+bucket], date, bucket, subcategory, deleted',
+  subcategories: 'id, name, bucket, deleted',
+  settings: 'key',
+  borrows: 'id, deleted',
+  recurring: 'id, deleted'
 }).upgrade(async tx => {
   const oldCategories = await tx.table('categories').toArray();
   const subcategories = oldCategories.map(c => ({
@@ -164,7 +178,7 @@ async function requestStoragePersistence() {
   }
 }
 
-// 4 fixed buckets as constants
+// 4 fixed buckets as constants (+ borrow/recurring as special sidebar modes)
 const BUCKETS = {
   INCOME: 'income',
   NEEDS: 'needs',
@@ -227,6 +241,7 @@ async function initDB() {
     await db.open();
     await requestStoragePersistence();
     await seedDefaultSubcategories();
+    await runRecurringAutoFill();
     return true;
   } catch (err) {
     if (err.name === 'VersionError') {
@@ -269,21 +284,21 @@ function getYearMonthString(dateObj) {
 const state = {
   currentTab: 'home',
   home: {
-    bucket: 'needs',
+    bucket: 'needs',       // 'needs'|'wants'|'savings'|'income'|'borrow'|'recurring'
     subcategory: '',
     amountStr: '0',
     note: ''
   },
   history: {
-    filter: 'this-month' 
+    filter: 'this-month'
   },
   reports: {
-    currentDate: new Date(), 
+    currentDate: new Date(),
     pieChart: null,
     barChart: null
   },
   settings: {
-    bucket: 'needs' 
+    bucket: 'needs'
   }
 };
 
@@ -332,7 +347,15 @@ function switchTab(tabId) {
 
   // Load specific tab datasets
   if (tabId === 'home') {
-    renderHomeSubcategories();
+    // If coming back to home, restore the correct sidebar section
+    const currentBucket = state.home.bucket;
+    if (currentBucket === 'borrow') {
+      loadBorrowScreen();
+    } else if (currentBucket === 'recurring') {
+      loadRecurringScreen();
+    } else {
+      renderHomeSubcategories();
+    }
     updateHomeBalance();
   } else if (tabId === 'history') {
     loadHistory();
@@ -349,7 +372,7 @@ function switchTab(tabId) {
 async function updateHomeBalance() {
   const today = new Date();
   const yearMonth = getYearMonthString(today);
-  
+
   const transactions = await db.transactions
     .where('date')
     .startsWith(yearMonth)
@@ -361,6 +384,10 @@ async function updateHomeBalance() {
     if (t.bucket === 'income') balance += t.amount;
     else balance -= t.amount;
   });
+
+  // Subtract outstanding borrows from balance
+  const activeBorrows = (await db.borrows.toArray()).filter(b => !b.deleted && !b.closedAt);
+  activeBorrows.forEach(b => { balance -= b.amount; });
 
   const balanceEl = document.getElementById('home-balance');
   balanceEl.textContent = formatCurrency(balance);
@@ -377,21 +404,27 @@ async function updateHomeBalance() {
 async function renderHomeSubcategories() {
   const container = document.getElementById('home-category-grid');
   container.innerHTML = '';
-  
+
   const list = (await db.subcategories
     .where('bucket')
     .equals(state.home.bucket)
     .toArray()).filter(s => !s.deleted);
 
-  const fragment = document.createDocumentFragment(); 
-  
+  // If the previously selected subcategory doesn't exist in this bucket, clear it
+  if (state.home.subcategory && !list.some(s => s.name === state.home.subcategory)) {
+    state.home.subcategory = '';
+  }
+
+  const fragment = document.createDocumentFragment();
+
   list.forEach(s => {
     const chip = document.createElement('button');
     chip.type = 'button';
     chip.className = 'category-chip';
-    chip.textContent = s.name;
-    
-    if (s.name === state.home.subcategory) {
+    const isSelected = s.name === state.home.subcategory;
+    chip.textContent = isSelected ? `✓ ${s.name}` : s.name;
+
+    if (isSelected) {
       chip.classList.add('active', state.home.bucket);
       chip.setAttribute('aria-pressed', 'true');
     } else {
@@ -399,13 +432,11 @@ async function renderHomeSubcategories() {
     }
 
     chip.addEventListener('click', () => {
-      document.querySelectorAll('.category-chip').forEach(ch => {
-        ch.classList.remove('active', 'income', 'needs', 'wants', 'savings');
-        ch.setAttribute('aria-pressed', 'false');
-      });
-      chip.classList.add('active', state.home.bucket);
-      chip.setAttribute('aria-pressed', 'true');
       state.home.subcategory = s.name;
+      // Clear hint when a category is selected
+      const hintEl = document.getElementById('subcat-hint');
+      if (hintEl) hintEl.textContent = '';
+      renderHomeSubcategories();
     });
 
     fragment.appendChild(chip);
@@ -418,12 +449,11 @@ async function renderHomeSubcategories() {
   addChip.style.borderStyle = 'dashed';
   addChip.textContent = '+ Add';
   addChip.addEventListener('click', async () => {
-    const newName = prompt(`Enter new subcategory name for ${state.home.bucket}:`);
+    const newName = prompt(`New subcategory name for ${state.home.bucket}:`);
     if (!newName) return;
     const nameTrimmed = newName.trim();
     if (!nameTrimmed) return;
 
-    // Check duplicate
     const exists = list.some(s => s.name.toLowerCase() === nameTrimmed.toLowerCase());
     if (exists) {
       alert('This subcategory already exists in this bucket!');
@@ -444,20 +474,7 @@ async function renderHomeSubcategories() {
     }
   });
   fragment.appendChild(addChip);
-
   container.appendChild(fragment);
-
-  // set default active subcategory if not set or not in current list
-  if (list.length > 0) {
-    if (!state.home.subcategory || !list.some(s => s.name === state.home.subcategory)) {
-      state.home.subcategory = list[0].name;
-      // Mark it active in DOM
-      const firstChip = container.querySelector('.category-chip');
-      if (firstChip) firstChip.classList.add('active', state.home.bucket);
-    }
-  } else {
-    state.home.subcategory = '';
-  }
 }
 
 // Handles numeric grid taps (zero decimals)
@@ -491,7 +508,8 @@ async function saveHomeTransaction() {
   }
 
   if (!state.home.subcategory) {
-    alert('pls select or create a subcategory first');
+    const hintEl = document.getElementById('subcat-hint');
+    if (hintEl) hintEl.textContent = 'Add category to save';
     return;
   }
 
@@ -530,13 +548,57 @@ async function saveHomeTransaction() {
 }
 
 // ----------------------------------------------------
-// 5. Logs History View (Filters, Groupings, Collapsible Buckets)
+// 5. Home Sidebar Switcher (entry / borrow / recurring)
+// ----------------------------------------------------
+function switchHomeSidebar(bucket) {
+  state.home.bucket = bucket;
+  const allBuckets = ['needs', 'wants', 'savings', 'income', 'borrow', 'recurring'];
+  allBuckets.forEach(x => {
+    const btn = document.getElementById(`bucket-btn-${x}`);
+    if (btn) {
+      btn.classList.remove('active');
+      btn.setAttribute('aria-selected', 'false');
+    }
+  });
+  const activeBtn = document.getElementById(`bucket-btn-${bucket}`);
+  if (activeBtn) {
+    activeBtn.classList.add('active', bucket);
+    activeBtn.setAttribute('aria-selected', 'true');
+  }
+
+  const entrySection = document.getElementById('home-entry-section');
+  const borrowSection = document.getElementById('home-borrow-section');
+  const recurringSection = document.getElementById('home-recurring-section');
+
+  if (bucket === 'borrow') {
+    entrySection.style.display = 'none';
+    borrowSection.style.display = 'flex';
+    recurringSection.style.display = 'none';
+    loadBorrowScreen();
+  } else if (bucket === 'recurring') {
+    entrySection.style.display = 'none';
+    borrowSection.style.display = 'none';
+    recurringSection.style.display = 'flex';
+    loadRecurringScreen();
+  } else {
+    entrySection.style.display = 'flex';
+    borrowSection.style.display = 'none';
+    recurringSection.style.display = 'none';
+    // Reset subcategory when switching buckets
+    state.home.subcategory = '';
+    renderHomeSubcategories();
+  }
+}
+
+// ----------------------------------------------------
+// 6. Logs History View (Filters, Groupings, Collapsible Buckets)
 // ----------------------------------------------------
 const BUCKET_METADATA = {
   needs: { name: 'Needs', icon: '🏠', color: 'var(--color-needs)' },
   wants: { name: 'Wants', icon: '🎮', color: 'var(--color-wants)' },
   savings: { name: 'Savings', icon: '🏦', color: 'var(--color-savings)' },
-  income: { name: 'Income', icon: '💼', color: 'var(--color-income)' }
+  income: { name: 'Income', icon: '💼', color: 'var(--color-income)' },
+  borrow: { name: 'Borrows', icon: '🤝', color: 'var(--color-borrow)' }
 };
 
 async function loadHistory() {
@@ -605,14 +667,15 @@ async function loadHistory() {
 
   const fragment = document.createDocumentFragment();
 
-  // Render collapsible sections for each bucket in BUCKET_METADATA order
+  // Render collapsible sections for each bucket in BUCKET_METADATA order (skip borrow — rendered separately)
   Object.keys(BUCKET_METADATA).forEach(bKey => {
+    if (bKey === 'borrow') return;
     const meta = BUCKET_METADATA[bKey];
     const subcats = bucketGroups[bKey];
     const total = bucketTotals[bKey];
 
     // Only render the bucket section if it has transactions
-    if (total === 0) return;
+    if (!subcats || total === 0) return;
 
     const sectionDiv = document.createElement('div');
     sectionDiv.className = 'bucket-history-section collapsed';
@@ -708,35 +771,129 @@ async function loadHistory() {
   });
 
   container.appendChild(fragment);
+
+  // Append active borrows section for the viewed period
+  await renderBorrowHistorySection(container, queryStartStr);
+}
+
+async function renderBorrowHistorySection(container, queryStartStr) {
+  const allBorrows = (await db.borrows.toArray()).filter(b => !b.deleted);
+  if (allBorrows.length === 0) return;
+
+  // For "all-time" queryStartStr is '', show all borrows once
+  // For a specific month, show borrows active in that month
+  const activeBorrows = allBorrows.filter(b => {
+    const borrowYM = b.dateBorrowed.substring(0, 7);
+    if (queryStartStr && borrowYM > queryStartStr) return false; // borrow created after this period
+    if (b.closedAt) {
+      const closedYM = getYearMonthString(new Date(b.closedAt));
+      if (queryStartStr && closedYM < queryStartStr) return false; // closed before this period
+    }
+    return true;
+  });
+
+  if (activeBorrows.length === 0) return;
+
+  const meta = BUCKET_METADATA.borrow;
+  const totalBorrow = activeBorrows.reduce((sum, b) => sum + b.amount, 0);
+
+  const sectionDiv = document.createElement('div');
+  sectionDiv.className = 'bucket-history-section collapsed';
+
+  const headerDiv = document.createElement('div');
+  headerDiv.className = 'bucket-history-header';
+  headerDiv.setAttribute('role', 'button');
+  headerDiv.setAttribute('tabindex', '0');
+  headerDiv.setAttribute('aria-expanded', 'false');
+  headerDiv.innerHTML = `
+    <div class="bucket-history-title" style="color: ${meta.color}">
+      <span>${meta.icon}</span>
+      <span>${meta.name}</span>
+    </div>
+    <div class="bucket-history-right">
+      <span class="bucket-history-total" style="color: ${meta.color}">${formatCurrency(totalBorrow)}</span>
+      <svg class="chevron-icon" viewBox="0 0 24 24"><path d="m19 9-7 7-7-7"/></svg>
+    </div>
+  `;
+  headerDiv.addEventListener('click', () => {
+    const collapsed = sectionDiv.classList.toggle('collapsed');
+    headerDiv.setAttribute('aria-expanded', !collapsed);
+  });
+
+  const contentDiv = document.createElement('div');
+  contentDiv.className = 'bucket-history-content';
+
+  activeBorrows.forEach(b => {
+    const [y, mo, d] = b.dateBorrowed.split('-').map(Number);
+    const dateStr = new Date(y, mo - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+    const statusLabel = b.closedAt ? ' · repaid' : ' · outstanding';
+    const itemEl = document.createElement('div');
+    itemEl.className = 'tx-item';
+    itemEl.innerHTML = `
+      <div class="tx-details">
+        <span class="tx-note">${b.note ? escapeHTML(b.note) : 'Borrow'}${statusLabel}</span>
+        <span class="tx-date">${dateStr}</span>
+      </div>
+      <span class="tx-amount expense">${formatCurrency(b.amount)}</span>
+    `;
+    contentDiv.appendChild(itemEl);
+  });
+
+  sectionDiv.appendChild(headerDiv);
+  sectionDiv.appendChild(contentDiv);
+  container.appendChild(sectionDiv);
 }
 
 // Edit/Delete sliding drawer manager
-function openEditDrawer(item) {
+async function openEditDrawer(item) {
   document.getElementById('edit-tx-id').value = item.id;
   document.getElementById('edit-tx-amount').value = item.amount;
   document.getElementById('edit-tx-note').value = item.note;
   document.getElementById('edit-tx-date').value = item.date;
 
-  // Set max attribute to today's date to block future selection in native picker
   const today = new Date();
   const localDateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   document.getElementById('edit-tx-date').max = localDateStr;
 
-  // Set read-only labels
-  const meta = BUCKET_METADATA[item.bucket || 'needs'];
-  const bucketEl = document.getElementById('edit-tx-bucket');
-  bucketEl.textContent = meta.name;
-  bucketEl.style.color = meta.color;
-  document.getElementById('edit-tx-subcategory').textContent = item.subcategory || 'Uncategorized';
+  // Populate bucket select
+  const bucketSelect = document.getElementById('edit-tx-bucket');
+  bucketSelect.value = item.bucket || 'needs';
+
+  // Populate subcategory select for the current bucket
+  await populateEditSubcategorySelect(item.bucket || 'needs', item.subcategory);
+
+  // Reactive: when bucket changes, reload subcategory options
+  bucketSelect.onchange = async () => {
+    await populateEditSubcategorySelect(bucketSelect.value, null);
+  };
 
   document.getElementById('edit-drawer-overlay').classList.add('active');
   document.getElementById('edit-drawer').classList.add('active');
-  document.body.style.overflow = 'hidden'; // Prevents background scroll shifting
-  
+  document.body.style.overflow = 'hidden';
+
   setTimeout(() => {
     const amountInput = document.getElementById('edit-tx-amount');
     if (amountInput) amountInput.focus();
   }, 50);
+}
+
+async function populateEditSubcategorySelect(bucket, selectedSubcat) {
+  const subcatSelect = document.getElementById('edit-tx-subcategory');
+  subcatSelect.innerHTML = '';
+  const list = (await db.subcategories.where('bucket').equals(bucket).toArray()).filter(s => !s.deleted);
+  list.forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s.name;
+    opt.textContent = s.name;
+    if (s.name === selectedSubcat) opt.selected = true;
+    subcatSelect.appendChild(opt);
+  });
+  if (list.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '— none —';
+    subcatSelect.appendChild(opt);
+  }
 }
 
 function closeEditDrawer() {
@@ -759,18 +916,19 @@ async function saveEditedTransaction() {
   const amount = Number(document.getElementById('edit-tx-amount').value);
   const note = document.getElementById('edit-tx-note').value.trim();
   const date = document.getElementById('edit-tx-date').value;
+  const bucket = document.getElementById('edit-tx-bucket').value;
+  const subcategory = document.getElementById('edit-tx-subcategory').value;
 
   if (!amount || amount <= 0) {
     alert('pls enter a valid amount');
     return;
   }
-  
+
   if (!date) {
     alert('pls pick a date');
     return;
   }
 
-  // Prevent future dates
   const today = new Date();
   const localDateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   if (date > localDateStr) {
@@ -781,7 +939,6 @@ async function saveEditedTransaction() {
   const original = await db.transactions.get(id);
   if (!original) return;
 
-  // Fix Timezone date shift split parser
   const [y, m, d] = date.split('-').map(Number);
   const dateObj = new Date(y, m - 1, d);
   const yearMonth = getYearMonthString(dateObj);
@@ -789,7 +946,9 @@ async function saveEditedTransaction() {
   try {
     await db.transactions.update(id, {
       amount: amount,
-      note: note || original.subcategory,
+      bucket: bucket,
+      subcategory: subcategory || original.subcategory,
+      note: note || subcategory || original.subcategory,
       date: date,
       yearMonth: yearMonth
     });
@@ -812,6 +971,314 @@ async function deleteTransaction() {
       handleStorageError(err, "Delete Tx");
     }
   }
+}
+
+// ----------------------------------------------------
+// Borrow Tracker
+// ----------------------------------------------------
+async function loadBorrowScreen() {
+  const listEl = document.getElementById('borrow-list');
+  listEl.innerHTML = '';
+
+  const all = (await db.borrows.toArray()).filter(b => !b.deleted);
+  const today = new Date();
+  const currentYM = getYearMonthString(today);
+
+  // Active = not yet closed, or closed this month
+  const active = all.filter(b => {
+    if (!b.closedAt) return true;
+    const closedYM = getYearMonthString(new Date(b.closedAt));
+    return closedYM >= currentYM;
+  });
+
+  if (active.length === 0) {
+    listEl.innerHTML = `<div style="text-align:center;color:var(--color-subtext);font-size:13px;padding:24px 0;">No active borrows. Tap + Add to track one.</div>`;
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  active.forEach(b => {
+    const [y, mo, d] = b.dateBorrowed.split('-').map(Number);
+    const dateStr = new Date(y, mo - 1, d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+
+    const item = document.createElement('div');
+    item.className = 'borrow-item';
+    item.innerHTML = `
+      <div class="borrow-item-row">
+        <span class="borrow-amount">${formatCurrency(b.amount)}</span>
+        <button class="btn-close-item" data-id="${b.id}" aria-label="Mark borrow as repaid">CLOSE</button>
+      </div>
+      <div class="borrow-item-row">
+        <span style="font-size:12px;color:var(--color-subtext);">${dateStr}</span>
+        ${b.note ? `<span style="font-size:12px;color:var(--color-subtext);max-width:60%;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHTML(b.note)}</span>` : ''}
+      </div>
+    `;
+    item.querySelector('.btn-close-item').addEventListener('click', async (e) => {
+      if (confirm('Mark this borrow as repaid? It will no longer appear in active borrows.')) {
+        await db.borrows.update(e.currentTarget.dataset.id, { closedAt: Date.now() });
+        await loadBorrowScreen();
+        await updateHomeBalance();
+      }
+    });
+    fragment.appendChild(item);
+  });
+  listEl.appendChild(fragment);
+}
+
+function openBorrowDrawer() {
+  const today = new Date();
+  const localDateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  document.getElementById('borrow-amount').value = '';
+  document.getElementById('borrow-date').value = localDateStr;
+  document.getElementById('borrow-note').value = '';
+  document.getElementById('borrow-drawer-overlay').classList.add('active');
+  document.getElementById('borrow-drawer').classList.add('active');
+  document.body.style.overflow = 'hidden';
+  setTimeout(() => document.getElementById('borrow-amount').focus(), 50);
+}
+
+function closeBorrowDrawer() {
+  document.getElementById('borrow-drawer-overlay').classList.remove('active');
+  document.getElementById('borrow-drawer').classList.remove('active');
+  document.body.style.overflow = '';
+}
+
+async function saveBorrow() {
+  const amount = Number(document.getElementById('borrow-amount').value);
+  const date = document.getElementById('borrow-date').value;
+  const note = document.getElementById('borrow-note').value.trim();
+
+  if (!amount || amount <= 0) { alert('pls enter a valid amount'); return; }
+  if (!date) { alert('pls pick a date'); return; }
+
+  try {
+    await db.borrows.add({
+      id: crypto.randomUUID ? crypto.randomUUID() : generateUUID(),
+      amount: amount,
+      dateBorrowed: date,
+      note: note,
+      closedAt: null,
+      deleted: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+    closeBorrowDrawer();
+    await loadBorrowScreen();
+    await updateHomeBalance();
+  } catch (err) {
+    handleStorageError(err, 'Save Borrow');
+  }
+}
+
+// ----------------------------------------------------
+// Recurring Expenses
+// ----------------------------------------------------
+async function loadRecurringScreen() {
+  const listEl = document.getElementById('recurring-list');
+  listEl.innerHTML = '';
+
+  const all = (await db.recurring.toArray()).filter(r => !r.deleted && !r.closedAt);
+
+  if (all.length === 0) {
+    listEl.innerHTML = `<div style="text-align:center;color:var(--color-subtext);font-size:13px;padding:24px 0;">No recurring expenses. Tap + Add to set one up.</div>`;
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  all.forEach(r => {
+    const endLabel = `Until ${r.endYear}-${String(r.endMonth).padStart(2, '0')}`;
+    const bucketMeta = BUCKET_METADATA[r.bucket] || { color: 'var(--color-text)' };
+
+    const item = document.createElement('div');
+    item.className = 'recurring-item';
+    item.innerHTML = `
+      <div class="recurring-item-row">
+        <span style="font-size:14px;font-weight:700;">${escapeHTML(r.name)}</span>
+        <span class="recurring-amount">${formatCurrency(r.amount)}</span>
+      </div>
+      <div class="recurring-item-row">
+        <span style="font-size:12px;color:${bucketMeta.color};font-weight:600;">${r.bucket} · ${escapeHTML(r.subcategory)}</span>
+        <span style="font-size:11px;color:var(--color-subtext);">${endLabel}</span>
+      </div>
+      <div class="recurring-item-row" style="margin-top:4px;">
+        <button class="btn-close-item btn-recurring-edit" data-id="${r.id}" style="color:var(--accent);border-color:var(--accent);">EDIT</button>
+        <button class="btn-close-item btn-recurring-close" data-id="${r.id}">CLOSE</button>
+      </div>
+    `;
+    item.querySelector('.btn-recurring-edit').addEventListener('click', (e) => {
+      openRecurringDrawer(r);
+    });
+    item.querySelector('.btn-recurring-close').addEventListener('click', async (e) => {
+      if (confirm(`Stop "${r.name}" from next month? This month's already filled entry stays.`)) {
+        await db.recurring.update(e.currentTarget.dataset.id, { closedAt: Date.now() });
+        await loadRecurringScreen();
+      }
+    });
+    fragment.appendChild(item);
+  });
+  listEl.appendChild(fragment);
+}
+
+async function openRecurringDrawer(existing = null) {
+  document.getElementById('recurring-edit-id').value = existing ? existing.id : '';
+  document.getElementById('recurring-drawer-title').textContent = existing ? 'Edit Recurring' : 'Add Recurring';
+  document.getElementById('recurring-name').value = existing ? existing.name : '';
+  document.getElementById('recurring-amount').value = existing ? existing.amount : '';
+
+  const bucket = existing ? existing.bucket : 'needs';
+  document.getElementById('recurring-bucket').value = bucket;
+  await populateRecurringSubcategorySelect(bucket, existing ? existing.subcategory : null);
+
+  document.getElementById('recurring-bucket').onchange = async function() {
+    await populateRecurringSubcategorySelect(this.value, null);
+  };
+
+  if (existing) {
+    const endStr = `${existing.endYear}-${String(existing.endMonth).padStart(2, '0')}`;
+    document.getElementById('recurring-end-month').value = endStr;
+  } else {
+    document.getElementById('recurring-end-month').value = '';
+  }
+
+  document.getElementById('recurring-drawer-overlay').classList.add('active');
+  document.getElementById('recurring-drawer').classList.add('active');
+  document.body.style.overflow = 'hidden';
+  setTimeout(() => document.getElementById('recurring-name').focus(), 50);
+}
+
+async function populateRecurringSubcategorySelect(bucket, selected) {
+  const sel = document.getElementById('recurring-subcategory');
+  sel.innerHTML = '';
+  const list = (await db.subcategories.where('bucket').equals(bucket).toArray()).filter(s => !s.deleted);
+  list.forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s.name;
+    opt.textContent = s.name;
+    if (s.name === selected) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  if (list.length === 0) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = '— none —';
+    sel.appendChild(opt);
+  }
+}
+
+function closeRecurringDrawer() {
+  document.getElementById('recurring-drawer-overlay').classList.remove('active');
+  document.getElementById('recurring-drawer').classList.remove('active');
+  document.body.style.overflow = '';
+}
+
+async function saveRecurring() {
+  const editId = document.getElementById('recurring-edit-id').value;
+  const name = document.getElementById('recurring-name').value.trim();
+  const amount = Number(document.getElementById('recurring-amount').value);
+  const bucket = document.getElementById('recurring-bucket').value;
+  const subcategory = document.getElementById('recurring-subcategory').value;
+  const endMonthVal = document.getElementById('recurring-end-month').value;
+
+  if (!name) { alert('pls enter a name'); return; }
+  if (!amount || amount <= 0) { alert('pls enter a valid amount'); return; }
+  if (!subcategory) { alert('pls select a subcategory'); return; }
+  if (!endMonthVal) { alert('pls pick an end month'); return; }
+
+  const [endYear, endMonth] = endMonthVal.split('-').map(Number);
+  const today = new Date();
+  const currentYM = getYearMonthString(today);
+
+  if (editId) {
+    // Editing existing
+    const original = await db.recurring.get(editId);
+    if (!original) return;
+
+    const amountChanged = original.amount !== amount;
+    let applyRetroactive = false;
+    if (amountChanged) {
+      applyRetroactive = confirm('Amount changed. Apply to past already-filled entries too?\n\nOK = update past entries\nCancel = future months only');
+    }
+
+    await db.recurring.update(editId, { name, amount, bucket, subcategory, endYear, endMonth });
+
+    if (amountChanged && applyRetroactive) {
+      // Retroactively update all transactions from this recurring
+      const txs = (await db.transactions.toArray()).filter(t => t.recurringId === editId && !t.deleted);
+      for (const tx of txs) {
+        await db.transactions.update(tx.id, { amount, bucket, subcategory });
+      }
+    }
+  } else {
+    // Adding new
+    const newId = crypto.randomUUID ? crypto.randomUUID() : generateUUID();
+    await db.recurring.add({
+      id: newId,
+      name, amount, bucket, subcategory,
+      endYear, endMonth,
+      closedAt: null,
+      deleted: 0,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    });
+
+    // If start month is current month, fill immediately
+    const thisYM = currentYM;
+    const [thisYear, thisMonthNum] = thisYM.split('-').map(Number);
+    const recYM = `${endYear}-${String(endMonth).padStart(2, '0')}`;
+    if (recYM >= thisYM) {
+      await fillRecurringForMonth(newId, { name, amount, bucket, subcategory, endYear, endMonth }, thisYear, thisMonthNum);
+    }
+  }
+
+  closeRecurringDrawer();
+  await loadRecurringScreen();
+}
+
+async function fillRecurringForMonth(recId, rec, year, month) {
+  const ymStr = `${year}-${String(month).padStart(2, '0')}`;
+  // Skip if already filled for this month
+  const existing = (await db.transactions.where('yearMonth').equals(ymStr).toArray())
+    .find(t => t.recurringId === recId && !t.deleted);
+  if (existing) return;
+
+  const dateStr = `${year}-${String(month).padStart(2, '0')}-01`;
+  await db.transactions.add({
+    id: crypto.randomUUID ? crypto.randomUUID() : generateUUID(),
+    bucket: rec.bucket,
+    subcategory: rec.subcategory,
+    amount: rec.amount,
+    note: rec.name,
+    date: dateStr,
+    yearMonth: ymStr,
+    recurringId: recId,
+    deleted: 0,
+    createdAt: Date.now(),
+    updatedAt: Date.now()
+  });
+}
+
+async function runRecurringAutoFill() {
+  const today = new Date();
+  const currentYear = today.getFullYear();
+  const currentMonth = today.getMonth() + 1;
+  const currentYM = getYearMonthString(today);
+
+  const lastFillYM = await getSetting('lastRecurringFillYearMonth', '');
+  if (lastFillYM === currentYM) return; // Already filled this month
+
+  const active = (await db.recurring.toArray()).filter(r => !r.deleted && !r.closedAt);
+
+  for (const r of active) {
+    const endYM = `${r.endYear}-${String(r.endMonth).padStart(2, '0')}`;
+    if (endYM < currentYM) {
+      // Past end date — auto-close
+      await db.recurring.update(r.id, { closedAt: Date.now() });
+      continue;
+    }
+    await fillRecurringForMonth(r.id, r, currentYear, currentMonth);
+  }
+
+  await saveSetting('lastRecurringFillYearMonth', currentYM);
 }
 
 // Helper to retrieve key-value settings
@@ -1387,14 +1854,18 @@ async function exportDataToJSON() {
   const transactions = await db.transactions.toArray();
   const subcategories = await db.subcategories.toArray();
   const settings = await db.settings.toArray();
+  const borrows = await db.borrows.toArray();
+  const recurring = await db.recurring.toArray();
 
   const payload = {
     app: 'hamster',
-    version: 3, // Upgraded backup schema version to 3
+    version: 4,
     exportedAt: new Date().toISOString(),
     transactions: transactions,
     subcategories: subcategories,
-    settings: settings
+    settings: settings,
+    borrows: borrows,
+    recurring: recurring
   };
 
   const dataStr = JSON.stringify(payload, null, 2);
@@ -1402,7 +1873,7 @@ async function exportDataToJSON() {
   const dataUri = URL.createObjectURL(blob);
 
   const today = new Date().toISOString().split('T')[0];
-  const filename = `${filePrefix}_v3_${today}.json`;
+  const filename = `${filePrefix}_v4_${today}.json`;
 
   const link = document.createElement('a');
   link.setAttribute('href', dataUri);
@@ -1583,8 +2054,7 @@ async function handleImportFile(event) {
         }));
       }
 
-      await db.transaction('rw', [db.transactions, db.subcategories, db.settings], async () => {
-        // Merge transactions row-by-row (Last-Write-Wins based on updatedAt)
+      await db.transaction('rw', [db.transactions, db.subcategories, db.settings, db.borrows, db.recurring], async () => {
         for (const remoteTx of normalized.transactions) {
           const localTx = await db.transactions.get(remoteTx.id);
           if (!localTx) {
@@ -1593,14 +2063,10 @@ async function handleImportFile(event) {
             await db.transactions.put(remoteTx);
           }
         }
-        // Merge subcategories row-by-row (de-duplicates defaults smartly by name + bucket)
         for (const remoteSc of normalized.subcategories) {
           const existingLocalByName = await db.subcategories
-            .where('name')
-            .equalsIgnoreCase(remoteSc.name)
-            .filter(s => s.bucket === remoteSc.bucket)
-            .first();
-
+            .where('name').equalsIgnoreCase(remoteSc.name)
+            .filter(s => s.bucket === remoteSc.bucket).first();
           if (existingLocalByName) {
             if (remoteSc.updatedAt > (existingLocalByName.updatedAt || 0)) {
               await db.subcategories.update(existingLocalByName.id, {
@@ -1611,16 +2077,22 @@ async function handleImportFile(event) {
             }
           } else {
             const localSc = await db.subcategories.get(remoteSc.id);
-            if (!localSc) {
-              await db.subcategories.add(remoteSc);
-            } else if (remoteSc.updatedAt > (localSc.updatedAt || 0)) {
-              await db.subcategories.put(remoteSc);
-            }
+            if (!localSc) await db.subcategories.add(remoteSc);
+            else if (remoteSc.updatedAt > (localSc.updatedAt || 0)) await db.subcategories.put(remoteSc);
           }
         }
-        // Upsert settings (preserve local settings if not in backup)
         for (const remoteSet of normalized.settings) {
           await db.settings.put(remoteSet);
+        }
+        for (const b of (normalized.borrows || [])) {
+          const local = await db.borrows.get(b.id);
+          if (!local) await db.borrows.add(b);
+          else if ((b.updatedAt || 0) > (local.updatedAt || 0)) await db.borrows.put(b);
+        }
+        for (const r of (normalized.recurring || [])) {
+          const local = await db.recurring.get(r.id);
+          if (!local) await db.recurring.add(r);
+          else if ((r.updatedAt || 0) > (local.updatedAt || 0)) await db.recurring.put(r);
         }
       });
 
@@ -1690,22 +2162,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  // Bind Toggle switches
-  // Bind Bucket Sidebar Buttons
-  const bucketButtons = ['needs', 'wants', 'savings', 'income'];
-  bucketButtons.forEach(b => {
+  // Bind Bucket Sidebar Buttons (includes borrow + recurring)
+  const allSidebarBuckets = ['needs', 'wants', 'savings', 'income', 'borrow', 'recurring'];
+  allSidebarBuckets.forEach(b => {
     const btn = document.getElementById(`bucket-btn-${b}`);
     if (btn) {
       btn.addEventListener('click', () => {
-        state.home.bucket = b;
-        bucketButtons.forEach(x => {
-          const t = document.getElementById(`bucket-btn-${x}`);
-          t.classList.remove('active');
-          t.setAttribute('aria-selected', 'false');
-        });
-        btn.classList.add('active');
-        btn.setAttribute('aria-selected', 'true');
-        renderHomeSubcategories();
+        switchHomeSidebar(b);
       });
     }
   });
@@ -1743,6 +2206,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('edit-drawer-overlay').addEventListener('click', closeEditDrawer);
   document.getElementById('btn-drawer-save').addEventListener('click', saveEditedTransaction);
   document.getElementById('btn-drawer-delete').addEventListener('click', deleteTransaction);
+
+  // Borrow drawer actions
+  document.getElementById('btn-borrow-add').addEventListener('click', openBorrowDrawer);
+  document.getElementById('btn-borrow-drawer-close').addEventListener('click', closeBorrowDrawer);
+  document.getElementById('borrow-drawer-overlay').addEventListener('click', closeBorrowDrawer);
+  document.getElementById('btn-borrow-drawer-save').addEventListener('click', saveBorrow);
+
+  // Recurring drawer actions
+  document.getElementById('btn-recurring-add').addEventListener('click', () => openRecurringDrawer(null));
+  document.getElementById('btn-recurring-drawer-close').addEventListener('click', closeRecurringDrawer);
+  document.getElementById('recurring-drawer-overlay').addEventListener('click', closeRecurringDrawer);
+  document.getElementById('btn-recurring-drawer-save').addEventListener('click', saveRecurring);
 
   // Reports month switcher actions
   document.getElementById('reports-prev-month').addEventListener('click', () => changeReportsMonth(-1));
