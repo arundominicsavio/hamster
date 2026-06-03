@@ -2521,6 +2521,46 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('import-file-selector').addEventListener('change', handleImportFile);
   document.getElementById('btn-clear-database').addEventListener('click', safetyPreWipeClear);
 
+  // Check for updates event
+  const updateBtn = document.getElementById('btn-check-updates');
+  if (updateBtn) {
+    updateBtn.addEventListener('click', async () => {
+      if ('serviceWorker' in navigator) {
+        try {
+          updateBtn.disabled = true;
+          const originalText = updateBtn.innerHTML;
+          updateBtn.textContent = 'Checking...';
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg) {
+            let updateFound = false;
+            const onUpdateFound = () => { updateFound = true; };
+            reg.addEventListener('updatefound', onUpdateFound);
+            
+            await reg.update();
+            
+            // Wait 1.5 seconds to see if there's any statechange to installing or updatefound
+            await new Promise(resolve => setTimeout(resolve, 1500));
+            reg.removeEventListener('updatefound', onUpdateFound);
+            
+            if (!updateFound && !reg.installing && !reg.waiting) {
+              alert('Hamster is up to date! (v' + APP_VERSION + ')');
+            }
+          } else {
+            alert('No active service worker found.');
+          }
+          updateBtn.disabled = false;
+          updateBtn.innerHTML = originalText;
+        } catch (err) {
+          alert('Check update failed: ' + err.message);
+          updateBtn.disabled = false;
+          updateBtn.innerHTML = originalText;
+        }
+      } else {
+        alert('Updates not supported in this browser.');
+      }
+    });
+  }
+
   // Handle App shortcuts or deep URL parameters (?action=add or ?tab=history)
   const urlParams = new URLSearchParams(window.location.search);
   if (urlParams.get('action') === 'add') {
@@ -2715,6 +2755,9 @@ if ('serviceWorker' in navigator) {
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./service-worker.js').then((reg) => {
+    // Force check for updates on startup (bypasses 24h lazy check)
+    reg.update().catch(() => {});
+
     // Handle worker already waiting on active load
     if (reg.waiting) {
       newWorker = reg.waiting;

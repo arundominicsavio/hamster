@@ -1,4 +1,4 @@
-const CACHE_NAME = "hamster-cache-v7";
+const CACHE_NAME = "hamster-cache-v8";
 // Core app shell — install MUST fail if any of these are missing (app can't run without them).
 const CORE_ASSETS = [
   "./",
