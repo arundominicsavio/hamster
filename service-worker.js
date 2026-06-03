@@ -1,14 +1,19 @@
-const CACHE_NAME = "hamster-cache-v5";
-const STATIC_ASSETS = [
+const CACHE_NAME = "hamster-cache-v7";
+// Core app shell — install MUST fail if any of these are missing (app can't run without them).
+const CORE_ASSETS = [
   "./",
   "./index.html",
   "./app.js",
-  "./manifest.json",
+  "./manifest.json"
+];
+// Non-essential assets — cached best-effort so one missing icon doesn't brick the install.
+const OPTIONAL_ASSETS = [
   "./icon.svg",
   "./icon-maskable.svg",
   "./icon-192.png",
   "./icon-512.png"
 ];
+const STATIC_ASSETS = [...CORE_ASSETS, ...OPTIONAL_ASSETS];
 
 const CDN_ASSETS = [
   "https://unpkg.com/dexie@4.0.1/dist/dexie.js",
@@ -20,10 +25,12 @@ const CDN_ASSETS = [
 self.addEventListener("install", (event) => {
   event.waitUntil(
     caches.open(CACHE_NAME).then((cache) => {
-      // Warm up cache with local assets
-      return cache.addAll(STATIC_ASSETS).then(() => {
-        // Cache CDN assets gracefully so one failure doesn't brick the install
-        return Promise.allSettled(CDN_ASSETS.map(url => cache.add(url)));
+      // Core shell is atomic (must all succeed); optional + CDN assets are best-effort.
+      return cache.addAll(CORE_ASSETS).then(() => {
+        return Promise.allSettled([
+          ...OPTIONAL_ASSETS.map(url => cache.add(url)),
+          ...CDN_ASSETS.map(url => cache.add(url))
+        ]);
       });
     })
   );
@@ -44,6 +51,12 @@ self.addEventListener("activate", (event) => {
   );
 });
 
+// A response is cacheable if it's a normal 200 OR an opaque cross-origin response
+// (status 0, type "opaque") — the latter is how no-cors CDN/font responses arrive.
+function isCacheable(res) {
+  return res && (res.status === 200 || res.status === 0);
+}
+
 // Fetch Event
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
@@ -51,12 +64,11 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
   // 1. Bypass Caching for Sync API calls n Google APIs (Sync Expert recommendation)
-  const isSyncOrGoogleApi = url.pathname.includes("/api/") || 
-                            url.hostname.includes("googleapis.com") && !url.hostname.includes("fonts");
+  const isSyncOrGoogleApi = url.pathname.includes("/api/") ||
+                            (url.hostname.includes("googleapis.com") && !url.hostname.includes("fonts"));
   if (isSyncOrGoogleApi) return;
 
   // 2. Local Static Asset caching (Cache-First strategy)
-  const cleanPath = url.pathname.endsWith("/") ? url.pathname : url.pathname + "/";
   const isLocalAsset = STATIC_ASSETS.some(asset => {
     const assetUrl = new URL(asset, self.location.href);
     return assetUrl.pathname === url.pathname;
@@ -97,7 +109,7 @@ self.addEventListener("fetch", (event) => {
           return cachedResponse;
         }
         return fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (isCacheable(networkResponse)) {
             return caches.open(CACHE_NAME).then((cache) => {
               cache.put(event.request, networkResponse.clone());
               return networkResponse;
@@ -118,7 +130,7 @@ self.addEventListener("fetch", (event) => {
           // Only wake up the mobile radio for background update if online
           if (self.navigator && self.navigator.onLine) {
             const revalidatePromise = fetch(event.request).then((networkResponse) => {
-              if (networkResponse && networkResponse.status === 200) {
+              if (isCacheable(networkResponse)) {
                 return caches.open(CACHE_NAME).then((cache) => {
                   return cache.put(event.request, networkResponse.clone());
                 });
@@ -129,7 +141,7 @@ self.addEventListener("fetch", (event) => {
           return cachedResponse;
         }
         return fetch(event.request).then((networkResponse) => {
-          if (networkResponse && networkResponse.status === 200) {
+          if (isCacheable(networkResponse)) {
             cache.put(event.request, networkResponse.clone());
           }
           return networkResponse;

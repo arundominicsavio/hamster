@@ -24,8 +24,44 @@ function escapeHTML(str) {
 }
 
 // ----------------------------------------------------
+// Fatal startup error UI (used when a critical CDN dependency fails to load)
+// ----------------------------------------------------
+function showFatalError(title, detail) {
+  const render = () => {
+    // Built with DOM APIs (no inline onclick) to stay within the page's strict CSP.
+    document.body.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;background:#faf9f6;color:#3c3836;font-family:system-ui,sans-serif;padding:20px;text-align:center;box-sizing:border-box;';
+    const icon = document.createElement('span');
+    icon.style.cssText = 'font-size:64px;margin-bottom:20px;';
+    icon.textContent = '🐹💤';
+    const h = document.createElement('div');
+    h.style.cssText = 'font-size:18px;font-weight:700;margin-bottom:8px;';
+    h.textContent = title;
+    const p = document.createElement('div');
+    p.style.cssText = 'font-size:14px;color:#46433e;line-height:1.5;max-width:320px;margin-bottom:20px;';
+    p.textContent = detail;
+    const btn = document.createElement('button');
+    btn.style.cssText = 'height:48px;padding:0 20px;border:none;border-radius:10px;background:#1b40d3;color:#fff;font-size:14px;font-weight:700;';
+    btn.textContent = 'Retry';
+    btn.addEventListener('click', () => window.location.reload());
+    wrap.append(icon, h, p, btn);
+    document.body.appendChild(wrap);
+  };
+  if (document.body) render();
+  else document.addEventListener('DOMContentLoaded', render);
+}
+
+// ----------------------------------------------------
 // 1. IndexedDB Setup via Dexie.js & Persistence Storage
 // ----------------------------------------------------
+// Guard: Dexie is loaded from a CDN. If it failed to load (offline before it was ever
+// cached, or CDN outage), instantiating it would throw and blank the whole app. Fail soft.
+if (typeof Dexie === 'undefined') {
+  showFatalError('Couldn’t load the database engine', 'Hamster needs to fetch a small library the first time it runs. Connect to the internet once, then reopen — it works offline after that.');
+  throw new Error('Dexie failed to load from CDN');
+}
+
 const db = new Dexie('HamsterDB');
 
 // Register tab lock blocked handlers (Database upgrade durability - Lifecycle Expert recommendation)
@@ -84,46 +120,46 @@ db.version(2).stores({
   }
 });
 
-// Version 3 schema: dropping budgets, renaming categories -> subcategories, changing transactions type to bucket, compound index [yearMonth+bucket]
-db.version(3).stores({
-  transactions: 'id, [yearMonth+bucket], date, bucket, subcategory, deleted',
-  subcategories: 'id, name, bucket, deleted',
-  settings: 'key'
-})
+// Frozen mapping used by migrations only (kept self-contained so migration code never
+// depends on app-level constants that may change over time).
+const MIGRATION_SUBCAT_MAP = {
+  'salary': 'income', 'freelance': 'income', 'other': 'income',
+  'rent': 'needs', 'food': 'needs', 'transport': 'needs', 'bills': 'needs', 'health': 'needs', 'groceries': 'needs', 'other needs': 'needs',
+  'shopping': 'wants', 'dining out': 'wants', 'entertainment': 'wants', 'travel': 'wants', 'other wants': 'wants',
+  'emergency fund': 'savings', 'retirement': 'savings', 'investments': 'savings', 'other savings': 'savings'
+};
 
-// Version 4 schema: adding borrows and recurring tables (Sunshine v3.0)
-db.version(4).stores({
-  transactions: 'id, [yearMonth+bucket], date, bucket, subcategory, deleted',
-  subcategories: 'id, name, bucket, deleted',
-  settings: 'key',
-  borrows: 'id, deleted',
-  recurring: 'id, deleted'
-}).upgrade(async tx => {
-  const oldCategories = await tx.table('categories').toArray();
-  const subcategories = oldCategories.map(c => ({
-    id: c.id || generateUUID(),
-    name: c.name,
-    bucket: c.type === 'income' ? 'income' : 'needs',
-    deleted: c.deleted || 0,
-    createdAt: c.createdAt || Date.now(),
-    updatedAt: c.updatedAt || Date.now()
-  }));
-  if (subcategories.length > 0) {
-    await tx.table('subcategories').bulkAdd(subcategories);
+// Idempotent transform of legacy categories -> subcategories and transactions type -> bucket.
+// Safe to run more than once (uses bulkPut and skips transactions already carrying a bucket).
+async function migrateCategoriesToSubcategories(tx) {
+  let oldCategories = [];
+  try {
+    oldCategories = await tx.table('categories').toArray();
+  } catch (e) {
+    // categories table no longer exists in this version — nothing legacy to migrate.
+    oldCategories = [];
   }
 
-  const defaultSubcatMap = {
-    'salary': 'income', 'freelance': 'income', 'other': 'income',
-    'rent': 'needs', 'food': 'needs', 'transport': 'needs', 'bills': 'needs', 'health': 'needs', 'groceries': 'needs', 'other needs': 'needs',
-    'shopping': 'wants', 'dining out': 'wants', 'entertainment': 'wants', 'travel': 'wants', 'other wants': 'wants',
-    'emergency fund': 'savings', 'retirement': 'savings', 'investments': 'savings', 'other savings': 'savings'
-  };
+  const subcategories = oldCategories
+    .filter(c => c && c.name)
+    .map(c => ({
+      id: (typeof c.id === 'string' && c.id.length > 20) ? c.id : generateUUID(),
+      name: c.name,
+      bucket: c.type === 'income' ? 'income' : (MIGRATION_SUBCAT_MAP[String(c.name).toLowerCase()] || 'needs'),
+      deleted: c.deleted || 0,
+      createdAt: c.createdAt || Date.now(),
+      updatedAt: c.updatedAt || Date.now()
+    }));
+  if (subcategories.length > 0) {
+    await tx.table('subcategories').bulkPut(subcategories); // bulkPut = idempotent on retry
+  }
 
   const transactions = await tx.table('transactions').toArray();
   for (const t of transactions) {
+    if (t.bucket) continue; // already migrated — don't clobber
     const type = t.type || 'expense';
     const category = t.category || 'Other';
-    const bucket = type === 'income' ? 'income' : (defaultSubcatMap[category.toLowerCase()] || 'needs');
+    const bucket = type === 'income' ? 'income' : (MIGRATION_SUBCAT_MAP[String(category).toLowerCase()] || 'needs');
     await tx.table('transactions').update(t.id, {
       bucket: bucket,
       subcategory: category,
@@ -132,6 +168,30 @@ db.version(4).stores({
       updatedAt: t.updatedAt || Date.now()
     });
   }
+}
+
+// Version 3 schema: dropping budgets, renaming categories -> subcategories, changing transactions type to bucket, compound index [yearMonth+bucket]
+// The categories table is still readable inside THIS upgrade (the version that drops it), so the
+// transform lives here to be self-contained rather than relying on a later version.
+db.version(3).stores({
+  transactions: 'id, [yearMonth+bucket], date, bucket, subcategory, deleted',
+  subcategories: 'id, name, bucket, deleted',
+  settings: 'key'
+}).upgrade(async tx => {
+  await migrateCategoriesToSubcategories(tx);
+});
+
+// Version 4 schema: adding borrows and recurring tables (Sunshine v3.0)
+// Defensive re-run of the transform: a no-op for users already migrated at v3, and crash-proof
+// (categories table may be gone) for everyone else.
+db.version(4).stores({
+  transactions: 'id, [yearMonth+bucket], date, bucket, subcategory, deleted',
+  subcategories: 'id, name, bucket, deleted',
+  settings: 'key',
+  borrows: 'id, deleted',
+  recurring: 'id, deleted'
+}).upgrade(async tx => {
+  await migrateCategoriesToSubcategories(tx);
 });
 
 // automatic uuid and sync properties hook setup (Sync Expert recommendation)
@@ -185,6 +245,18 @@ const BUCKETS = {
   WANTS: 'wants',
   SAVINGS: 'savings'
 };
+
+const VALID_BUCKETS = ['income', 'needs', 'wants', 'savings'];
+
+// In-flight guards to prevent rapid double-taps from creating duplicate records.
+const inFlight = { home: false, borrow: false, recurring: false };
+
+// Upper bound on any single amount — well above any realistic personal figure, below the
+// range where float precision on integer rupees degrades. Guards against junk/overflow input.
+const MAX_AMOUNT = 10000000000; // 10 billion
+function isValidAmount(n) {
+  return Number.isFinite(n) && n > 0 && n <= MAX_AMOUNT;
+}
 
 // Default subcategory definitions per bucket
 const DEFAULT_SUBCATEGORIES = [
@@ -268,7 +340,8 @@ async function initDB() {
 
 // Helper: format numbers with commas
 function formatCurrency(num) {
-  return '₹' + Number(num).toLocaleString('en-IN');
+  const n = Number(num);
+  return '₹' + (Number.isFinite(n) ? n : 0).toLocaleString('en-IN');
 }
 
 // Helper: Date parsing
@@ -370,12 +443,9 @@ function switchTab(tabId) {
 // 4. Home Screen Controller (Decimal-Free Entry & Numpad)
 // ----------------------------------------------------
 async function updateHomeBalance() {
-  const today = new Date();
-  const yearMonth = getYearMonthString(today);
-
+  // All-time balance: every non-deleted transaction (income adds, everything else subtracts)
+  // minus all outstanding (open) borrows. Kept consistent across app sessions/months.
   const transactions = await db.transactions
-    .where('date')
-    .startsWith(yearMonth)
     .filter(t => !t.deleted)
     .toArray();
 
@@ -513,6 +583,11 @@ async function saveHomeTransaction() {
     return;
   }
 
+  if (inFlight.home) return;
+  inFlight.home = true;
+  const addBtn = document.getElementById('btn-home-add');
+  if (addBtn) addBtn.disabled = true;
+
   const today = new Date();
   const yearMonth = getYearMonthString(today);
   const noteValue = document.getElementById('home-note-input').value.trim();
@@ -544,6 +619,9 @@ async function saveHomeTransaction() {
     await renderHomeSubcategories();
   } catch (err) {
     handleStorageError(err, "Save Home Tx");
+  } finally {
+    inFlight.home = false;
+    if (addBtn) addBtn.disabled = false;
   }
 }
 
@@ -604,6 +682,29 @@ const BUCKET_METADATA = {
 async function loadHistory() {
   const container = document.getElementById('history-list-container');
   container.innerHTML = '';
+
+  // One-time delegated handlers — a single listener serves all transaction rows,
+  // so re-rendering the list doesn't pile up per-item listeners.
+  if (!container.dataset.delegated) {
+    container.dataset.delegated = '1';
+    const selectFromEvent = (e) => {
+      const itemEl = e.target.closest('.tx-item');
+      if (!itemEl || !container.contains(itemEl)) return;
+      const item = state.history.itemMap && state.history.itemMap[itemEl.dataset.txId];
+      if (!item) return;
+      state.history.lastActiveElement = itemEl;
+      openEditDrawer(item);
+    };
+    container.addEventListener('click', selectFromEvent);
+    container.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        if (!e.target.closest('.tx-item')) return;
+        e.preventDefault();
+        selectFromEvent(e);
+      }
+    });
+  }
+  state.history.itemMap = {};
 
   const today = new Date();
   let queryStartStr = '';
@@ -739,6 +840,9 @@ async function loadHistory() {
 
         itemEl.setAttribute('aria-label', `Edit transaction: ${item.note}, amount ${sign}${formatCurrency(item.amount)}, date ${formattedDate}`);
 
+        itemEl.dataset.txId = item.id;
+        state.history.itemMap[item.id] = item;
+
         itemEl.innerHTML = `
           <div class="tx-details">
             <span class="tx-note">${escapeHTML(item.note)}</span>
@@ -746,18 +850,6 @@ async function loadHistory() {
           </div>
           <span class="tx-amount ${txColorClass}">${sign}${formatCurrency(item.amount)}</span>
         `;
-
-        const handleTxSelect = () => {
-          state.history.lastActiveElement = itemEl;
-          openEditDrawer(item);
-        };
-        itemEl.addEventListener('click', handleTxSelect);
-        itemEl.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            handleTxSelect();
-          }
-        });
 
         subcatGroup.appendChild(itemEl);
       });
@@ -888,7 +980,16 @@ async function populateEditSubcategorySelect(bucket, selectedSubcat) {
     if (s.name === selectedSubcat) opt.selected = true;
     subcatSelect.appendChild(opt);
   });
-  if (list.length === 0) {
+  // Preserve the transaction's existing subcategory even if it belongs to another
+  // bucket (or was deleted), so editing doesn't silently drop it.
+  if (selectedSubcat && !list.some(s => s.name === selectedSubcat)) {
+    const opt = document.createElement('option');
+    opt.value = selectedSubcat;
+    opt.textContent = selectedSubcat;
+    opt.selected = true;
+    subcatSelect.insertBefore(opt, subcatSelect.firstChild);
+  }
+  if (subcatSelect.options.length === 0) {
     const opt = document.createElement('option');
     opt.value = '';
     opt.textContent = '— none —';
@@ -913,14 +1014,18 @@ function closeEditDrawer() {
 
 async function saveEditedTransaction() {
   const id = document.getElementById('edit-tx-id').value;
-  const amount = Number(document.getElementById('edit-tx-amount').value);
+  const amount = Math.round(Number(document.getElementById('edit-tx-amount').value));
   const note = document.getElementById('edit-tx-note').value.trim();
   const date = document.getElementById('edit-tx-date').value;
   const bucket = document.getElementById('edit-tx-bucket').value;
   const subcategory = document.getElementById('edit-tx-subcategory').value;
 
-  if (!amount || amount <= 0) {
+  if (!isValidAmount(amount)) {
     alert('pls enter a valid amount');
+    return;
+  }
+  if (!VALID_BUCKETS.includes(bucket)) {
+    alert('pls select a valid bucket');
     return;
   }
 
@@ -1025,7 +1130,32 @@ async function loadBorrowScreen() {
   listEl.appendChild(fragment);
 }
 
+// Tracks the element to restore focus to after a drawer closes (keyed by drawer name).
+const drawerReturnFocus = {};
+
+// Shared Tab focus trap — keeps keyboard focus cycling inside the active drawer.
+function trapDrawerFocus(e) {
+  if (e.key !== 'Tab') return;
+  const drawer = e.currentTarget;
+  const focusables = drawer.querySelectorAll('button, input:not([type="hidden"]), select, textarea, [tabindex="0"]');
+  if (!focusables.length) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  if (e.shiftKey) {
+    if (document.activeElement === first) {
+      last.focus();
+      e.preventDefault();
+    }
+  } else {
+    if (document.activeElement === last) {
+      first.focus();
+      e.preventDefault();
+    }
+  }
+}
+
 function openBorrowDrawer() {
+  drawerReturnFocus.borrow = document.activeElement;
   const today = new Date();
   const localDateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   document.getElementById('borrow-amount').value = '';
@@ -1041,15 +1171,24 @@ function closeBorrowDrawer() {
   document.getElementById('borrow-drawer-overlay').classList.remove('active');
   document.getElementById('borrow-drawer').classList.remove('active');
   document.body.style.overflow = '';
+  if (drawerReturnFocus.borrow && typeof drawerReturnFocus.borrow.focus === 'function') {
+    drawerReturnFocus.borrow.focus();
+    drawerReturnFocus.borrow = null;
+  }
 }
 
 async function saveBorrow() {
-  const amount = Number(document.getElementById('borrow-amount').value);
+  const amount = Math.round(Number(document.getElementById('borrow-amount').value));
   const date = document.getElementById('borrow-date').value;
   const note = document.getElementById('borrow-note').value.trim();
 
-  if (!amount || amount <= 0) { alert('pls enter a valid amount'); return; }
+  if (!isValidAmount(amount)) { alert('pls enter a valid amount'); return; }
   if (!date) { alert('pls pick a date'); return; }
+
+  if (inFlight.borrow) return;
+  inFlight.borrow = true;
+  const saveBtn = document.getElementById('btn-borrow-drawer-save');
+  if (saveBtn) saveBtn.disabled = true;
 
   try {
     await db.borrows.add({
@@ -1067,6 +1206,9 @@ async function saveBorrow() {
     await updateHomeBalance();
   } catch (err) {
     handleStorageError(err, 'Save Borrow');
+  } finally {
+    inFlight.borrow = false;
+    if (saveBtn) saveBtn.disabled = false;
   }
 }
 
@@ -1097,7 +1239,7 @@ async function loadRecurringScreen() {
         <span class="recurring-amount">${formatCurrency(r.amount)}</span>
       </div>
       <div class="recurring-item-row">
-        <span style="font-size:12px;color:${bucketMeta.color};font-weight:600;">${r.bucket} · ${escapeHTML(r.subcategory)}</span>
+        <span style="font-size:12px;color:${bucketMeta.color};font-weight:600;">${escapeHTML(r.bucket)} · ${escapeHTML(r.subcategory)}</span>
         <span style="font-size:11px;color:var(--color-subtext);">${endLabel}</span>
       </div>
       <div class="recurring-item-row" style="margin-top:4px;">
@@ -1120,6 +1262,7 @@ async function loadRecurringScreen() {
 }
 
 async function openRecurringDrawer(existing = null) {
+  drawerReturnFocus.recurring = document.activeElement;
   document.getElementById('recurring-edit-id').value = existing ? existing.id : '';
   document.getElementById('recurring-drawer-title').textContent = existing ? 'Edit Recurring' : 'Add Recurring';
   document.getElementById('recurring-name').value = existing ? existing.name : '';
@@ -1169,24 +1312,34 @@ function closeRecurringDrawer() {
   document.getElementById('recurring-drawer-overlay').classList.remove('active');
   document.getElementById('recurring-drawer').classList.remove('active');
   document.body.style.overflow = '';
+  if (drawerReturnFocus.recurring && typeof drawerReturnFocus.recurring.focus === 'function') {
+    drawerReturnFocus.recurring.focus();
+    drawerReturnFocus.recurring = null;
+  }
 }
 
 async function saveRecurring() {
   const editId = document.getElementById('recurring-edit-id').value;
   const name = document.getElementById('recurring-name').value.trim();
-  const amount = Number(document.getElementById('recurring-amount').value);
+  const amount = Math.round(Number(document.getElementById('recurring-amount').value));
   const bucket = document.getElementById('recurring-bucket').value;
   const subcategory = document.getElementById('recurring-subcategory').value;
   const endMonthVal = document.getElementById('recurring-end-month').value;
 
   if (!name) { alert('pls enter a name'); return; }
-  if (!amount || amount <= 0) { alert('pls enter a valid amount'); return; }
+  if (!isValidAmount(amount)) { alert('pls enter a valid amount'); return; }
   if (!subcategory) { alert('pls select a subcategory'); return; }
   if (!endMonthVal) { alert('pls pick an end month'); return; }
 
   const [endYear, endMonth] = endMonthVal.split('-').map(Number);
   const today = new Date();
   const currentYM = getYearMonthString(today);
+
+  if (inFlight.recurring) return;
+  inFlight.recurring = true;
+  const recSaveBtn = document.getElementById('btn-recurring-drawer-save');
+  if (recSaveBtn) recSaveBtn.disabled = true;
+  try {
 
   if (editId) {
     // Editing existing
@@ -1209,29 +1362,35 @@ async function saveRecurring() {
       }
     }
   } else {
-    // Adding new
+    // Adding new — starts this month and runs through its end month.
     const newId = crypto.randomUUID ? crypto.randomUUID() : generateUUID();
+    const endYM = `${endYear}-${String(endMonth).padStart(2, '0')}`;
+    const isActiveThisMonth = endYM >= currentYM; // recurring is still within its run window
     await db.recurring.add({
       id: newId,
       name, amount, bucket, subcategory,
       endYear, endMonth,
+      startYM: currentYM,
+      lastFilledYM: isActiveThisMonth ? currentYM : null,
       closedAt: null,
       deleted: 0,
       createdAt: Date.now(),
       updatedAt: Date.now()
     });
 
-    // If start month is current month, fill immediately
-    const thisYM = currentYM;
-    const [thisYear, thisMonthNum] = thisYM.split('-').map(Number);
-    const recYM = `${endYear}-${String(endMonth).padStart(2, '0')}`;
-    if (recYM >= thisYM) {
+    // Fill the current month immediately if the recurring is active now.
+    if (isActiveThisMonth) {
+      const [thisYear, thisMonthNum] = currentYM.split('-').map(Number);
       await fillRecurringForMonth(newId, { name, amount, bucket, subcategory, endYear, endMonth }, thisYear, thisMonthNum);
     }
   }
 
   closeRecurringDrawer();
   await loadRecurringScreen();
+  } finally {
+    inFlight.recurring = false;
+    if (recSaveBtn) recSaveBtn.disabled = false;
+  }
 }
 
 async function fillRecurringForMonth(recId, rec, year, month) {
@@ -1257,28 +1416,45 @@ async function fillRecurringForMonth(recId, rec, year, month) {
   });
 }
 
+// Returns the next "YYYY-MM" after the given one (rolls across year boundary).
+function nextYearMonth(ym) {
+  let [y, m] = ym.split('-').map(Number);
+  m += 1;
+  if (m > 12) { m = 1; y += 1; }
+  return `${y}-${String(m).padStart(2, '0')}`;
+}
+
+// Backfills every active recurring expense for each month from where it left off up to the
+// current month (capped at its end month), so months when the app wasn't opened aren't skipped.
+// Per-recurring `lastFilledYM` bounds the work; fillRecurringForMonth is idempotent as a backstop.
 async function runRecurringAutoFill() {
-  const today = new Date();
-  const currentYear = today.getFullYear();
-  const currentMonth = today.getMonth() + 1;
-  const currentYM = getYearMonthString(today);
-
-  const lastFillYM = await getSetting('lastRecurringFillYearMonth', '');
-  if (lastFillYM === currentYM) return; // Already filled this month
-
+  const currentYM = getYearMonthString(new Date());
   const active = (await db.recurring.toArray()).filter(r => !r.deleted && !r.closedAt);
 
   for (const r of active) {
     const endYM = `${r.endYear}-${String(r.endMonth).padStart(2, '0')}`;
-    if (endYM < currentYM) {
-      // Past end date — auto-close
-      await db.recurring.update(r.id, { closedAt: Date.now() });
-      continue;
-    }
-    await fillRecurringForMonth(r.id, r, currentYear, currentMonth);
-  }
 
-  await saveSetting('lastRecurringFillYearMonth', currentYM);
+    // Where this recurring begins: its stored start, else the month it was created.
+    const startYM = r.startYM || getYearMonthString(new Date(r.createdAt || Date.now()));
+    // Resume from the month after the last fill, else from the start month.
+    let fromYM = r.lastFilledYM ? nextYearMonth(r.lastFilledYM) : startYM;
+    const throughYM = currentYM < endYM ? currentYM : endYM; // min(currentYM, endYM)
+
+    let filledTo = r.lastFilledYM || null;
+    for (let ym = fromYM; ym <= throughYM; ym = nextYearMonth(ym)) {
+      const [y, m] = ym.split('-').map(Number);
+      await fillRecurringForMonth(r.id, r, y, m);
+      filledTo = ym;
+    }
+    if (filledTo && filledTo !== r.lastFilledYM) {
+      await db.recurring.update(r.id, { lastFilledYM: filledTo });
+    }
+
+    // Past its end month — auto-close once fully filled.
+    if (endYM < currentYM) {
+      await db.recurring.update(r.id, { closedAt: Date.now() });
+    }
+  }
 }
 
 // Helper to retrieve key-value settings
@@ -1301,19 +1477,12 @@ async function renderBudgetHealth(transactions, ymStr) {
     container.innerHTML = `
       <div class="card" style="display: flex; flex-direction: column; align-items: center; text-align: center; gap: 8px; padding: 20px;">
         <span style="font-size: 24px;">💡</span>
-        <div style="font-weight: 700; font-size: 14px;">Set Monthly Income</div>
+        <div style="font-weight: 700; font-size: 14px;">Set Monthly Budget</div>
         <div style="font-size: 12px; color: var(--color-subtext); line-height: 1.4;">
-          configure take-home income in settings to unlock 50/30/20 budget targets!
+          Enter your monthly budget above to unlock 50/30/20 targets!
         </div>
-        <button id="reports-goto-settings" class="manager-btn" style="height: 48px; padding: 0 16px; margin-top: 4px;">
-          GO TO SETTINGS
-        </button>
       </div>
     `;
-    const reportsSettingsBtn = document.getElementById('reports-goto-settings');
-    if (reportsSettingsBtn) {
-      reportsSettingsBtn.addEventListener('click', () => switchTab('settings'));
-    }
     return;
   }
 
@@ -1341,13 +1510,13 @@ async function renderBudgetHealth(transactions, ymStr) {
   // Color logic
   const getSpendColor = (percent) => {
     if (percent > 90) return 'var(--red)';
-    if (percent > 70) return '#f39c12'; // amber/yellow
+    if (percent > 70) return 'var(--amber)';
     return 'var(--green)';
   };
 
   const getSaveColor = (percent) => {
     if (percent >= 100) return 'var(--green)';
-    if (percent >= 60) return '#f39c12'; // amber/yellow
+    if (percent >= 60) return 'var(--amber)';
     return 'var(--red)';
   };
 
@@ -1361,7 +1530,7 @@ async function renderBudgetHealth(transactions, ymStr) {
     <div class="card" style="display: flex; flex-direction: column; gap: 14px;">
       <div style="display: flex; justify-content: space-between; align-items: center;">
         <span style="font-size: 13px; font-weight: 700; text-transform: uppercase; color: var(--color-subtext); letter-spacing: 0.5px;">Budget Health</span>
-        <span style="font-family: var(--font-mono); font-size: 11px; color: var(--color-subtext);">Target Income: ${formatCurrency(monthlyIncome)}</span>
+        <span style="font-family: var(--font-mono); font-size: 11px; color: var(--color-subtext);">Monthly Budget: ${formatCurrency(monthlyIncome)}</span>
       </div>
 
       <div class="health-row">
@@ -1421,6 +1590,14 @@ async function loadReports() {
   const ymStr = getYearMonthString(rDate);
 
   document.getElementById('reports-month-label').textContent = getMonthName(rDate);
+
+  // Populate budget input from saved setting
+  const savedIncome = await getSetting('monthlyIncome', 0);
+  const incomeInput = document.getElementById('settings-income-input');
+  if (incomeInput && !incomeInput.matches(':focus')) {
+    incomeInput.value = savedIncome > 0 ? savedIncome : '';
+  }
+  updateIncomeTargetsPreview(savedIncome);
 
   // Safe Check: Dynamically append/remove error tags leaving canvas tags intact
   if (typeof Chart === 'undefined') {
@@ -1724,12 +1901,6 @@ function changeReportsMonth(direction) {
 // 7. Settings View (Categories, Budgets, JSON Data)
 // ----------------------------------------------------
 async function loadSettings() {
-  const income = await getSetting('monthlyIncome', 0);
-  const incomeInput = document.getElementById('settings-income-input');
-  if (incomeInput) {
-    incomeInput.value = income > 0 ? income : '';
-  }
-  updateIncomeTargetsPreview(income);
   await renderSettingsSubcategories();
 }
 
@@ -1847,10 +2018,7 @@ async function deleteSubcategory(id, name) {
 // ----------------------------------------------------
 // 8. JSON Data Backup, Safety Auto-Export, & Restore
 // ----------------------------------------------------
-async function exportDataToJSON() {
-  const prefixInput = document.getElementById('settings-backup-prefix');
-  const filePrefix = prefixInput.value.trim() || 'hamster_backup';
-
+async function buildBackupString() {
   const transactions = await db.transactions.toArray();
   const subcategories = await db.subcategories.toArray();
   const settings = await db.settings.toArray();
@@ -1868,7 +2036,14 @@ async function exportDataToJSON() {
     recurring: recurring
   };
 
-  const dataStr = JSON.stringify(payload, null, 2);
+  return JSON.stringify(payload, null, 2);
+}
+
+// Triggers a download of the given JSON string. Returns true on success.
+function downloadBackupString(dataStr) {
+  const prefixInput = document.getElementById('settings-backup-prefix');
+  const filePrefix = (prefixInput && prefixInput.value.trim()) || 'hamster_backup';
+
   const blob = new Blob([dataStr], { type: 'application/json;charset=utf-8' });
   const dataUri = URL.createObjectURL(blob);
 
@@ -1881,8 +2056,14 @@ async function exportDataToJSON() {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
-  
-  setTimeout(() => URL.revokeObjectURL(dataUri), 150); 
+
+  setTimeout(() => URL.revokeObjectURL(dataUri), 150);
+  return true;
+}
+
+async function exportDataToJSON() {
+  const dataStr = await buildBackupString();
+  return downloadBackupString(dataStr);
 }
 
 function triggerImportFileSelector() {
@@ -1901,6 +2082,8 @@ function normalizeAndValidateBackup(data) {
     'emergency fund': 'savings', 'retirement': 'savings', 'investments': 'savings', 'other savings': 'savings'
   };
 
+  const safeBucket = (raw) => VALID_BUCKETS.includes(raw) ? raw : 'needs';
+
   // Let's check version
   const version = Number(data.version || 1);
 
@@ -1911,11 +2094,11 @@ function normalizeAndValidateBackup(data) {
     const normalizedTx = [];
     for (const tx of data.transactions) {
       if (!tx || typeof tx !== 'object') continue;
-      const bucket = String(tx.bucket || 'needs').trim();
+      const bucket = safeBucket(String(tx.bucket || 'needs').trim());
       const subcat = String(tx.subcategory || 'Other').trim();
       const amount = Math.round(Number(tx.amount || 0));
       const date = String(tx.date || '').trim();
-      if (amount <= 0 || !date) continue;
+      if (!Number.isFinite(amount) || amount <= 0 || !date) continue;
       const dateParts = date.split('-');
       if (dateParts.length !== 3) continue;
       const yearMonth = tx.yearMonth || `${dateParts[0]}-${dateParts[1].padStart(2, '0')}`;
@@ -1938,7 +2121,7 @@ function normalizeAndValidateBackup(data) {
     for (const s of data.subcategories) {
       if (!s || typeof s !== 'object') continue;
       const name = String(s.name || '').trim();
-      const bucket = String(s.bucket || 'needs').trim();
+      const bucket = safeBucket(String(s.bucket || 'needs').trim());
       if (!name) continue;
       normalizedSubcats.push({
         id: (typeof s.id === 'string' && s.id.length > 20) ? s.id : (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
@@ -1955,9 +2138,15 @@ function normalizeAndValidateBackup(data) {
       if (!set || typeof set !== 'object') continue;
       const key = String(set.key || '').trim();
       if (!key) continue;
+      let value = set.value;
+      // Coerce known numeric settings; reject non-finite/negative
+      if (key === 'monthlyIncome') {
+        value = Number(value);
+        if (!Number.isFinite(value) || value < 0) value = 0;
+      }
       normalizedSettings.push({
         key: key,
-        value: set.value
+        value: value
       });
     }
 
@@ -1965,7 +2154,9 @@ function normalizeAndValidateBackup(data) {
       version: 3,
       transactions: normalizedTx,
       subcategories: normalizedSubcats,
-      settings: normalizedSettings
+      settings: normalizedSettings,
+      borrows: normalizeBorrows(data.borrows),
+      recurring: normalizeRecurring(data.recurring)
     };
   } else {
     // Migrate V1/V2 schema to V3 schema
@@ -2019,9 +2210,61 @@ function normalizeAndValidateBackup(data) {
       version: 3,
       transactions: normalizedTx,
       subcategories: normalizedSubcats,
-      settings: [] 
+      settings: [],
+      borrows: [],
+      recurring: []
     };
   }
+}
+
+function normalizeBorrows(arr) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const b of arr) {
+    if (!b || typeof b !== 'object') continue;
+    const amount = Math.round(Number(b.amount || 0));
+    const dateBorrowed = String(b.dateBorrowed || '').trim();
+    if (!Number.isFinite(amount) || amount <= 0 || !dateBorrowed) continue;
+    out.push({
+      id: (typeof b.id === 'string' && b.id.length > 20) ? b.id : (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+      amount: amount,
+      dateBorrowed: dateBorrowed,
+      note: String(b.note || '').trim(),
+      closedAt: (typeof b.closedAt === 'number' && Number.isFinite(b.closedAt)) ? b.closedAt : null,
+      deleted: b.deleted !== undefined ? Number(b.deleted) : 0,
+      createdAt: b.createdAt || Date.now(),
+      updatedAt: b.updatedAt || Date.now()
+    });
+  }
+  return out;
+}
+
+function normalizeRecurring(arr) {
+  if (!Array.isArray(arr)) return [];
+  const out = [];
+  for (const r of arr) {
+    if (!r || typeof r !== 'object') continue;
+    const name = String(r.name || '').trim();
+    const amount = Math.round(Number(r.amount || 0));
+    if (!name || !Number.isFinite(amount) || amount <= 0) continue;
+    const endYear = Number(r.endYear);
+    const endMonth = Number(r.endMonth);
+    out.push({
+      id: (typeof r.id === 'string' && r.id.length > 20) ? r.id : (crypto.randomUUID ? crypto.randomUUID() : generateUUID()),
+      name: name,
+      amount: amount,
+      bucket: VALID_BUCKETS.includes(String(r.bucket || '').trim()) ? String(r.bucket).trim() : 'needs',
+      subcategory: String(r.subcategory || 'Other').trim(),
+      endYear: Number.isFinite(endYear) ? endYear : new Date().getFullYear(),
+      endMonth: (Number.isFinite(endMonth) && endMonth >= 1 && endMonth <= 12) ? endMonth : 12,
+      lastFilledYM: typeof r.lastFilledYM === 'string' ? r.lastFilledYM : null,
+      closedAt: (typeof r.closedAt === 'number' && Number.isFinite(r.closedAt)) ? r.closedAt : null,
+      deleted: r.deleted !== undefined ? Number(r.deleted) : 0,
+      createdAt: r.createdAt || Date.now(),
+      updatedAt: r.updatedAt || Date.now()
+    });
+  }
+  return out;
 }
 
 async function handleImportFile(event) {
@@ -2030,6 +2273,7 @@ async function handleImportFile(event) {
 
   const reader = new FileReader();
   reader.onload = async (e) => {
+    let importBtnHTML = '';
     try {
       const parsed = JSON.parse(e.target.result);
       const normalized = normalizeAndValidateBackup(parsed);
@@ -2041,6 +2285,13 @@ async function handleImportFile(event) {
 
       const overwrite = confirm('Importing backup will OVERWRITE your current local transactions, subcategories, and settings. Do you want to proceed?');
       if (!overwrite) return;
+
+      const importBtn = document.getElementById('btn-import-data');
+      importBtnHTML = importBtn ? importBtn.innerHTML : '';
+      if (importBtn) {
+        importBtn.disabled = true;
+        importBtn.textContent = 'Restoring…';
+      }
 
       // Re-seed defaults if subcategories list was empty
       if (normalized.subcategories.length === 0) {
@@ -2096,9 +2347,19 @@ async function handleImportFile(event) {
         }
       });
 
+      if (importBtn) {
+        importBtn.disabled = false;
+        importBtn.innerHTML = importBtnHTML;
+      }
+
       alert('🎉 Data restored successfully from backup!');
       switchTab(state.currentTab);
     } catch (err) {
+      const importBtn = document.getElementById('btn-import-data');
+      if (importBtn) {
+        importBtn.disabled = false;
+        if (importBtnHTML) importBtn.innerHTML = importBtnHTML;
+      }
       alert('🚨 Fail to import backup: ' + err.message);
     }
   };
@@ -2108,22 +2369,31 @@ async function handleImportFile(event) {
 
 // Safety clear: auto-export Blob download
 async function safetyPreWipeClear() {
-  if (confirm('🚨 Warning: This will clear all transactions, subcategories, and settings. App will seed defaults and auto-download a copy of your backup first. Continue?')) {
+  if (confirm('🚨 Warning: This will clear all transactions, subcategories, settings, borrows, and recurring expenses. App will seed defaults and auto-download a copy of your backup first. Continue?')) {
     try {
-      // 1. Force instant export backup first!
-      await exportDataToJSON();
-      
+      // 1. Build backup once, stash a recovery copy that survives the wipe, then download.
+      const backupStr = await buildBackupString();
+      try {
+        localStorage.setItem('hamster_last_wipe_backup', backupStr);
+        localStorage.setItem('hamster_last_wipe_backup_at', new Date().toISOString());
+      } catch (e) {
+        // localStorage may be full/unavailable; download is still the primary path.
+      }
+      downloadBackupString(backupStr);
+
       // 2. Wipe database
-      await db.transaction('rw', [db.transactions, db.subcategories, db.settings], async () => {
+      await db.transaction('rw', [db.transactions, db.subcategories, db.settings, db.borrows, db.recurring], async () => {
         await db.transactions.clear();
         await db.subcategories.clear();
         await db.settings.clear();
+        await db.borrows.clear();
+        await db.recurring.clear();
       });
 
       // 3. Re-seed default subcategories
       await seedDefaultSubcategories();
 
-      alert('🎉 Database wiped. Recovery backup downloaded to your Downloads folder!');
+      alert('🎉 Database wiped. Recovery backup downloaded to your Downloads folder (and a copy kept in-app until your next wipe).');
       switchTab('home');
     } catch (err) {
       handleStorageError(err, "Safety PreWipe Clear");
@@ -2139,18 +2409,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   if (success) {
     switchTab('home');
   } else {
-    document.body.innerHTML = `
-      <div style="display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100vh; background: #faf9f6; color: #3c3836; font-family: system-ui, sans-serif; padding: 20px; text-align: center; box-sizing: border-box;">
-        <span style="font-size: 64px; margin-bottom: 20px;">🚨</span>
-        <h1 style="font-size: 24px; margin-bottom: 10px; font-weight: 800;">Hamster Startup Failed</h1>
-        <p style="font-size: 14px; color: #7c6f64; max-width: 400px; line-height: 1.6; margin-bottom: 24px;">
-          Database could not be initialized. This might be due to a version mismatch or restricted browser settings.
-        </p>
-        <button onclick="window.location.reload()" style="height: 48px; min-width: 160px; border: none; border-radius: 24px; background: #b16286; color: white; font-weight: 700; font-size: 14px; cursor: pointer; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1);">
-          Retry Loading
-        </button>
-      </div>
-    `;
+    showFatalError('Hamster startup failed', 'The database could not be initialized. This might be a version mismatch or restricted browser storage settings.');
     return;
   }
 
@@ -2266,6 +2525,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   const urlParams = new URLSearchParams(window.location.search);
   if (urlParams.get('action') === 'add') {
     switchTab('home');
+    // Quick-add deep link: drop the user straight onto the amount/note entry.
+    setTimeout(() => {
+      const noteInput = document.getElementById('home-note-input');
+      if (noteInput) {
+        noteInput.scrollIntoView({ block: 'center' });
+        noteInput.focus();
+      }
+    }, 100);
   } else if (urlParams.get('tab') === 'history') {
     switchTab('history');
   }
@@ -2321,6 +2588,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       closeEditDrawer();
       return;
     }
+    if (e.key === 'Escape') {
+      const borrowDrawer = document.getElementById('borrow-drawer');
+      const recurringDrawer = document.getElementById('recurring-drawer');
+      if (borrowDrawer && borrowDrawer.classList.contains('active')) {
+        closeBorrowDrawer();
+        return;
+      }
+      if (recurringDrawer && recurringDrawer.classList.contains('active')) {
+        closeRecurringDrawer();
+        return;
+      }
+    }
 
     // Global Alt + 1-4 Navigation Tab Shortcuts
     if (e.altKey && e.key >= '1' && e.key <= '4') {
@@ -2351,36 +2630,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Edit drawer focus trap listener
-  const editDrawerEl = document.getElementById('edit-drawer');
-  if (editDrawerEl) {
-    editDrawerEl.addEventListener('keydown', (e) => {
-      if (e.key !== 'Tab') return;
-      const drawer = e.currentTarget;
-      const focusables = drawer.querySelectorAll('button, input:not([type="hidden"]), [tabindex="0"]');
-      const first = focusables[0];
-      const last = focusables[focusables.length - 1];
-      if (e.shiftKey) {
-        if (document.activeElement === first) {
-          last.focus();
-          e.preventDefault();
-        }
-      } else {
-        if (document.activeElement === last) {
-          first.focus();
-          e.preventDefault();
-        }
-      }
-    });
-  }
+  // Shared focus trap for all modal drawers (WCAG 2.4.3)
+  ['edit-drawer', 'borrow-drawer', 'recurring-drawer'].forEach((drawerId) => {
+    const drawerEl = document.getElementById(drawerId);
+    if (drawerEl) drawerEl.addEventListener('keydown', trapDrawerFocus);
+  });
 
   // Energy saving: Page Visibility state observer
+  let lastForegroundSync = 0;
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       console.log("🔋 App in background: suspending active processes.");
     } else {
+      // Throttle: avoid expensive view/chart rebuilds on rapid focus flicker.
+      const now = Date.now();
+      if (now - lastForegroundSync < 30000) return;
+      lastForegroundSync = now;
       console.log("🔋 App in foreground: resuming processes & syncing database views.");
-      // Synchronize database views when returning from background
       switchTab(state.currentTab);
     }
   });
